@@ -215,6 +215,12 @@ function runPartnerInvoiceTests() {
     leaves: [], staffMap: {}, scheduleMap: {}, storeDefaultScheduleMap: {}, storeNames: { hibino: '日比野', tenma: '天満', hara: '原' }, storeCodes: {} };
   check('知らせ: 約束の回数に足りない店だけ（満額の店・回数×単価は出さない。名前と金額は出さない）', invoiceShortByArea_(ps, '2026-09', shortData, area), { '関西': ['・天満：約束15回のうち打刻10回'] });
 
+  check('請求書を出す店: 暗証番号を発行した請求先の、その月に有効な契約の店だけ', invoiceEnabledStores_(
+    [{ id: 'p1', pin_hash: 'x' }, { id: 'p2', pin_hash: '' }, { id: 'p3', pin_hash: 'y' }],
+    [{ payee_id: 'p1', store_id: 'tenma', from_month: '', to_month: '' }, { payee_id: 'p1', store_id: 'hibino', from_month: '2026-12', to_month: '' },
+     { payee_id: 'p2', store_id: 'hara', from_month: '', to_month: '' }, { payee_id: 'p3', store_id: 'abeno', from_month: '', to_month: '2026-08' }, { payee_id: 'p3', store_id: 'tenma', from_month: '', to_month: '' }],
+    ['2026-11', '2026-10', '2026-09', '2026-12']), ['hibino', 'tenma']);
+
   results.push(failed ? ('失敗 ' + failed + ' 件') : 'すべて成功');
   return results.join('\n');
 }

@@ -11981,7 +11981,7 @@ const SHEET_INVOICE_SUBMISSIONS = 'invoice_submissions';
 // status: submitted（提出済み）| returned（差し戻し）| approved（確認済み）。請求先・月ごとに1行（出し直しは上書き）
 const INVOICE_SUBMISSION_COLS = ['id','payee_id','period','status','total','lines_json','flags_json','pdf_url','receipt_pdf_url',
   'submitted_at','returned_reason','reviewed_at','reviewed_by'];
-const INVOICE_ACTIONS = ['invoiceLogin', 'invoiceSaveProfile', 'invoiceGetMonth', 'invoiceSubmit'];
+const INVOICE_ACTIONS = ['invoiceLogin', 'invoiceSaveProfile', 'invoiceGetMonth', 'invoiceSubmit', 'invoiceStoreEnabled'];
 const INVOICE_TOKEN_SEC = 6 * 3600;
 const INVOICE_PIN_FAIL_LIMIT = 10;      // 15分で10回まちがえたら、しばらく受け付けない（総当たり対策）
 const INVOICE_PIN_FAIL_WINDOW_SEC = 900;
@@ -12022,6 +12022,36 @@ function invoiceAllowedPeriods_(now) {
     out.push(d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2));
   }
   return out;
+}
+
+// 店の画面に「請求書を開く」を出す店（2026-11-29〜）。暗証番号を発行した請求先が、その月に有効な契約を持つ店だけ。
+// 本部が管理画面で暗証番号を発行する＝その請求先を使い始める、という扱いにして、試験運用の相手だけにボタンを出す。
+// periods は提出できる月と今月（シートを触らない。テストあり）
+function invoiceEnabledStores_(payees, contracts, periods) {
+  const ready = {};
+  (payees || []).forEach(p => { if (p.pin_hash) ready[String(p.id)] = true; });
+  const out = [];
+  (contracts || []).forEach(c => {
+    const sid = String(c.store_id || '');
+    if (!sid || !ready[String(c.payee_id)] || out.indexOf(sid) >= 0) return;
+    if ((periods || []).some(pd => _invoiceContractActive_(c, pd))) out.push(sid);
+  });
+  return out.sort();
+}
+// 店舗IDの一覧だけを5分おぼえる（業務管理のタブを開くたびにシートを読まないため。名前・金額は入らない）
+function _invoiceEnabledStores_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('invoice_enabled_stores');
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  let list = [];
+  try {
+    const now = new Date();
+    const cur = Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy-MM');
+    list = invoiceEnabledStores_(_invoiceRows_(SHEET_INVOICE_PAYEES, INVOICE_PAYEE_COLS), _invoiceRows_(SHEET_INVOICE_CONTRACTS, INVOICE_CONTRACT_COLS),
+      invoiceAllowedPeriods_(now).concat([cur]));
+  } catch (e) { console.error('請求書を使う店の一覧が読めません:', e.message); return []; } // 請求書用のシートが未設定のあいだは、どの店にも出さない
+  cache.put('invoice_enabled_stores', JSON.stringify(list), 300);
+  return list;
 }
 
 function _invoiceTruthy_(v) { return v === true || String(v).toLowerCase() === 'true'; }
@@ -12152,6 +12182,7 @@ function _invoiceRoutePost_(e) {
     else if (b.action === 'invoiceSaveProfile') result = invoiceSaveProfile_(b.token, b.profile);
     else if (b.action === 'invoiceGetMonth')    result = invoiceGetMonth_(b.token, b.period);
     else if (b.action === 'invoiceSubmit')      result = invoiceSubmit_(b.token, b.period, b.lines, b.receipts);
+    else if (b.action === 'invoiceStoreEnabled') result = { enabled: _invoiceEnabledStores_().indexOf(String(b.store_id || '')) >= 0 };
     else                                        result = _invoiceRouteAdmin_(b);
   } catch (err) {
     result = { error: err.message };

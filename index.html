@@ -829,10 +829,13 @@
         </div>
       </div>
 
+      <!-- 請求書は、本部が暗証番号を発行した請求先の店だけに出す（partner-invoice.js の refreshPartnerInvoiceBlock が表示を切り替える） -->
+      <div id="partner-invoice-block" style="display:none">
       <div style="font-weight:700;font-size:14px;color:#22703d;margin-bottom:8px">請求書</div>
       <div style="background:white;border-radius:10px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:16px">
         <div class="note-box">毎月1日に、前月分の請求書の下書きを打刻から作ります。確かめて<b>翌月5日まで</b>に提出してください。</div>
         <button onclick="openPartnerInvoice()" style="width:100%;background:#22703d;color:white;padding:12px;font-size:16px;font-weight:700;border-radius:8px;border:none;cursor:pointer;font-family:inherit;margin-top:10px">請求書を開く</button>
+      </div>
       </div>
 
       <div style="font-weight:700;font-size:14px;color:#22703d;margin-bottom:8px">休み申請</div>
@@ -5193,6 +5196,7 @@ function closeAttendanceReminder() {
 function isAttendanceSolo(storeId) { return getAttendanceStaffList(storeId).length <= 1; }
 
 function renderAttendanceNameSelect() {
+  if (window.refreshPartnerInvoiceBlock) window.refreshPartnerInvoiceBlock(storeTab);
   const sel = document.getElementById('attendance-name-sel');
   const selWrap = document.getElementById('attendance-name-sel-wrap');
   const note = document.getElementById('attendance-note');

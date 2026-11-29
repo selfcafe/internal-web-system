@@ -258,6 +258,18 @@
     } catch (e) { if (e.message !== 'relogin') { msg('pinv-submit-msg', '通信に失敗しました。提出できたか分からないときは、この画面を開き直して状態を確かめてください'); btn.disabled = false; } }
   };
 
+  // 業務管理のタブを開いたとき、その店に「請求書」の欄を出すかをサーバーに聞く（暗証番号を発行した請求先の店だけ）
+  var enabledCache = {};
+  window.refreshPartnerInvoiceBlock = async function (storeId) {
+    var el = $('partner-invoice-block');
+    if (!el || !storeId) return;
+    if (enabledCache[storeId] === undefined) {
+      el.style.display = 'none';
+      try { var res = await gasPost('invoiceStoreEnabled', { store_id: storeId }); enabledCache[storeId] = !!(res && res.enabled); } catch (e) { return; }
+    }
+    if (typeof storeTab === 'undefined' || storeTab === storeId) el.style.display = enabledCache[storeId] ? '' : 'none';
+  };
+
   window.openPartnerInvoice = function () {
     overlay().style.display = 'block';
     if (S.token && S.payee) showMonth(S.period || S.periods[0]); else showPin();
