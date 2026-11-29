@@ -207,6 +207,14 @@ function runPartnerInvoiceTests() {
   var subs = [{ payee_id: 'p1', period: '2026-09', status: 'submitted' }, { payee_id: 'p2', period: '2026-09', status: 'returned' }];
   check('催促: 未提出と差し戻しのまま（契約の無い請求先は除く）', invoiceUnsubmitted_(ps, cs, subs, '2026-09').map(function (p) { return p.id; }), ['p2', 'p4']);
 
+  var shortData = { contracts: [
+    { id: 'k1', payee_id: 'p1', store_id: 'hibino', staff_name: '', kind: 'monthly', amount: 33000, base_days_mode: 'week3' },
+    { id: 'k2', payee_id: 'p1', store_id: 'tenma', staff_name: '', kind: 'monthly', amount: 20000, base_days_mode: 'half' },
+    { id: 'k3', payee_id: 'p2', store_id: 'hara', staff_name: '', kind: 'per_visit', amount: 2750 }],
+    attendance: att2.filter(function (r) { return r.store_id === 'hibino'; }).slice(0, 13).concat(att2.filter(function (r) { return r.store_id === 'hibino'; }).slice(0, 10).map(function (r) { return { store_id: 'tenma', name: '', clocked_at: r.clocked_at, within_range: true }; })),
+    leaves: [], staffMap: {}, scheduleMap: {}, storeDefaultScheduleMap: {}, storeNames: { hibino: '日比野', tenma: '天満', hara: '原' }, storeCodes: {} };
+  check('知らせ: 約束の回数に足りない店だけ（満額の店・回数×単価は出さない。名前と金額は出さない）', invoiceShortByArea_(ps, '2026-09', shortData, area), { '関西': ['・天満：約束15回のうち打刻10回'] });
+
   results.push(failed ? ('失敗 ' + failed + ' 件') : 'すべて成功');
   return results.join('\n');
 }

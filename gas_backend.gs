@@ -11762,6 +11762,12 @@ function recomputeInvoiceLines_(submitted, draftLines) {
 
 // シートと設定から data を組み立てて下書きを作る（画面・1日のバッチから呼ぶ想定。doGet/doPost には後続で足す）
 function getInvoiceDraft_(payeeId, period) {
+  const lines = buildInvoiceDraftLines_(payeeId, period, _invoiceDraftData_());
+  return { payee_id: payeeId, period: period, lines: lines, total: lines.reduce((t, l) => t + l.amount, 0) };
+}
+
+// 下書きの計算に使う材料（契約・打刻・休み申請・店名・店舗番号）をシートと設定から集める
+function _invoiceDraftData_() {
   const contracts = _invoiceRows_(SHEET_INVOICE_CONTRACTS, INVOICE_CONTRACT_COLS);
   const storeCfg = _settingJson_('invoice_store_cfg', {});
   const storeCodes = {};
@@ -11769,7 +11775,7 @@ function getInvoiceDraft_(payeeId, period) {
   const storeNames = Object.assign({}, _storeNames_());
   const custom = _settingJson_('custom_stores', {});
   Object.keys(custom).forEach(id => { if (custom[id] && custom[id].name) storeNames[id] = custom[id].name; });
-  const lines = buildInvoiceDraftLines_(payeeId, period, {
+  return {
     contracts: contracts,
     attendance: getAttendance(),
     leaves: getLeaveRequests(),
@@ -11777,8 +11783,7 @@ function getInvoiceDraft_(payeeId, period) {
     scheduleMap: _settingJson_('attendance_staff_schedule', {}),
     storeDefaultScheduleMap: _settingJson_('attendance_store_default_schedule', {}),
     storeNames: storeNames, storeCodes: storeCodes,
-  });
-  return { payee_id: payeeId, period: period, lines: lines, total: lines.reduce((t, l) => t + l.amount, 0) };
+  };
 }
 
 // ----- パートナー請求書: PDF を作って保存する（2026-10-17） -----
@@ -12385,6 +12390,20 @@ function invoiceUnsubmitted_(payees, contracts, subs, period) {
 
 function _invoicePrevPeriod_(now) { return invoiceAllowedPeriods_(now)[0]; }
 
+// 打刻の回数が、その月の約束の回数（基準日数）に足りない月額の契約を、エリアごとにまとめる（シートを触らない。テストあり）。
+// 2026-11-29 決定: 足りない月は日割りにし、本部が事実を確かめる。知らせには店名と回数だけを出す（名前・金額は出さない）。
+function invoiceShortByArea_(payees, period, data, areaFn) {
+  const byArea = {};
+  payees.forEach(p => {
+    buildInvoiceDraftLines_(p.id, period, data).forEach(l => {
+      if (l.kind !== 'monthly' || !(l.base_days > 0) || l.days >= l.base_days) return;
+      const a = areaFn(String(l.store_id)) || '(エリア未設定)';
+      (byArea[a] = byArea[a] || []).push('・' + l.store_name + '：約束' + l.base_days + '回のうち打刻' + l.days + '回');
+    });
+  });
+  return byArea;
+}
+
 function _invoiceSendByArea_(byArea, header) {
   Object.keys(byArea).forEach(area => {
     const lines = byArea[area];
@@ -12406,6 +12425,12 @@ function sendInvoiceMonthStartNotice() {
   payees.forEach(p => (areas[p.id] || []).forEach(a => { (byArea[a] = byArea[a] || []).push('・' + p.name + (p.pin_hash ? '' : '（暗証番号未発行）')); }));
   _invoiceSendByArea_(byArea, '【請求書】' + mi.year + '年' + (mi.month0 + 1) + '月分の下書きができました。'
     + 'パートナーは「業務管理」→「請求書を開く」で確かめて、5日までに提出します。周知をお願いします。\n対象の請求先:');
+  // 約束の回数に足りなかった店（日割りになる。打刻もれか休みかを本部が確かめる）
+  try {
+    _invoiceSendByArea_(invoiceShortByArea_(payees, period, _invoiceDraftData_(), _areaForStore_),
+      '【請求書・要確認】' + mi.year + '年' + (mi.month0 + 1) + '月分で、打刻が約束の回数に足りなかった店です。このままだと日割りの請求になります。'
+      + '打刻もれか、休んだのかを確かめてください（打刻もれは、パートナーが請求書の画面で理由を書いて回数を直せます）。');
+  } catch (e) { console.error('請求書の足りない回数の知らせに失敗:', e.message); }
 }
 
 // 毎月3日 9時：前月分を出していない請求先を知らせる（差し戻しのままも含む）
