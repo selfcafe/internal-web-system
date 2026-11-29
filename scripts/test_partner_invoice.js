@@ -58,7 +58,26 @@ function runPartnerInvoiceTests() {
   ];
   var leaves = [{ store_id: 'kouta', name: 'スタッフA', leave_date: '2026-09-05' }];
   check('出勤日: 営業日で数え、同じ日は1日', invoiceAttendanceDays_(att, leaves, 'kouta', 'スタッフA', '2026-09'),
-    { days: ['2026-09-01', '2026-09-03', '2026-09-05', '2026-09-30'], outOfRange: ['2026-09-03'], onLeave: ['2026-09-05'] });
+    { days: ['2026-09-01', '2026-09-03', '2026-09-05', '2026-09-30'], outOfRange: ['2026-09-03'], onLeave: ['2026-09-05'], otherNames: {} });
+  // ③-2 名前の突き合わせ（打刻の名前は自由入力）
+  check('名前: 空白・名字だけ・名前だけは同じ人、別の人と空は違う', [['山田 花子', '山田花子'], ['山田 花子', '山田'], ['南 花', '南'], ['山田 花子', '花子'], ['山田 花子', '鈴木'], ['山田 花子', ''], ['', ''], ['', '山田']].map(function (x) { return invoiceNameMatch_(x[0], x[1]); }), [true, true, true, true, false, false, true, false]);
+  var att3 = [
+    { store_id: 's1', name: '山田', clocked_at: '2026-09-01 09:00:00', within_range: true },
+    { store_id: 's1', name: '山田　花子', clocked_at: '2026-09-02 09:00:00', within_range: true },
+    { store_id: 's1', name: '', clocked_at: '2026-09-03 09:00:00', within_range: true },
+    { store_id: 's1', name: '鈴木', clocked_at: '2026-09-04 09:00:00', within_range: true },
+    { store_id: 's1', name: '鈴木', clocked_at: '2026-09-05 09:00:00', within_range: true },
+  ];
+  check('出勤日: 1店1契約は名前を問わず数え、違う名前は要確認に出す', invoiceAttendanceDays_(att3, [], 's1', '山田 花子', '2026-09', true),
+    { days: ['2026-09-01', '2026-09-02', '2026-09-03', '2026-09-04', '2026-09-05'], outOfRange: [], onLeave: [], otherNames: { '鈴木': 2 } });
+  check('出勤日: 契約が複数の店は名前で分ける（名字だけ・空白ちがいは同じ人）', [invoiceAttendanceDays_(att3, [], 's1', '山田 花子', '2026-09', false).days.length, invoiceAttendanceDays_(att3, [], 's1', '鈴木 一郎', '2026-09', false).days.length], [2, 2]);
+  var two = buildInvoiceDraftLines_('pa', '2026-09', { contracts: [
+    { id: 't1', payee_id: 'pa', store_id: 's1', staff_name: '山田 花子', kind: 'monthly', amount: 9000, base_days_mode: 'weekday', base_days_fixed: '火水' },
+    { id: 't2', payee_id: 'pb', store_id: 's1', staff_name: '鈴木 一郎', kind: 'monthly', amount: 9000, base_days_mode: 'weekday', base_days_fixed: '金土' }],
+    attendance: att3, leaves: [], staffMap: {}, scheduleMap: {}, storeDefaultScheduleMap: {}, storeNames: {}, storeCodes: {} });
+  check('下書き: 曜日固定（2026-09 の火・水は10回）で、2人の店は自分の打刻だけ（10回中2回＝1,800円）', two.map(function (l) { return [l.base_days, l.days, l.amount]; }), [[10, 2, 1800]]);
+  check('基準日数: 曜日固定は曜日の文字から（2026-11 の日火木は13回）。曜日が無ければ null', [invoiceContractBaseDays_('weekday', '日・火・木', '2026-11'), invoiceContractBaseDays_('weekday', '', '2026-11')], [13, null]);
+  check('契約: 曜日固定は曜日が要る', [invoiceValidateContract_({ payee_id: 'p1', store_id: 'x', kind: 'monthly', amount: 1000, base_days_mode: 'weekday', base_days_fixed: '火金' }), invoiceValidateContract_({ payee_id: 'p1', store_id: 'x', kind: 'monthly', amount: 1000, base_days_mode: 'weekday', base_days_fixed: '' })], [[], ['曜日固定は、曜日を「日火木」のように入れてください']]);
 
   // ④ 日割り（1円未満切り上げ・上限は月額）
   check('日割り: 25,000円 31日中30日＝24,194円（切り上げ）', invoiceMonthlyAmount_(25000, 31, 30), 24194);

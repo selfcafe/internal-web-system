@@ -8175,7 +8175,9 @@ const SHEET_INVOICE_CONTRACTS = 'invoice_contracts';
 // kind: monthly | per_visit。amount: monthly は月額、per_visit は単価（どちらも税込の円）。
 // base_days_mode: schedule（打刻の予定から。既定）| calendar（月の日数）| fixed（base_days_fixed 日）
 //   | week3（週3回・曜日は自由。月13回、28日の月は12回）| half（月の半分の日数。30日の月は15回、31日の月は16回）。
-//   曜日が決まっている店は schedule のまま（打刻の予定の「曜日」でその月の曜日を数える）。
+//   | weekday（曜日固定。base_days_fixed に「日火木」のように曜日を書く。その月のその曜日の数）。
+// staff_name: 打刻の名前。その月にその店の契約が1件だけなら使わない（店の打刻を名前を問わずすべて数える）。
+//   1店に契約が複数ある店（2人で曜日を分けている店など）だけ、打刻の名前で分けるために入れる。
 // staff_name: 打刻で選ぶ名前。店にスタッフ名の登録が無い店は空文字（打刻も名前なしで記録される）。
 // from_month / to_month: 'yyyy-MM'。to_month が空なら終わりなし。
 const INVOICE_CONTRACT_COLS = ['id','payee_id','store_id','staff_name','kind','amount','base_days_mode','base_days_fixed','from_month','to_month','note'];
@@ -8220,26 +8222,50 @@ function invoiceScheduleFor_(storeId, staffName, staffMap, scheduleMap, storeDef
 // within_range が false の日（店から離れた場所での打刻）も数えるが outOfRange に入れて「要確認」にする
 // （2026-10-17 決定）。基準座標が未設定で判定できなかった日（空）は印を付けない。
 // 休み申請の日に打刻がある日も数え、onLeave に入れて「要確認」にする。
-function invoiceAttendanceDays_(attendanceRows, leaveRows, storeId, staffName, period) {
+// anyName が true（その月にその店の契約が1件だけ）なら、名前を問わず店の打刻をすべて数える（2026-11-29 決定）。
+// そのとき契約の名前と合わない名前の打刻があった日は otherNames（名前→日数）に入れて「要確認」にする（代わりの人が入った日など）。
+function invoiceAttendanceDays_(attendanceRows, leaveRows, storeId, staffName, period, anyName) {
   const mi = _invoiceMonth_(period);
   const name = staffName || '';
   const byDay = {};
+  const otherDays = {};
   (attendanceRows || []).forEach(r => {
-    if (String(r.store_id) !== String(storeId) || (r.name || '') !== name) return;
+    if (String(r.store_id) !== String(storeId)) return;
+    const same = invoiceNameMatch_(name, r.name);
+    if (!anyName && !same) return;
     const bizDate = _businessDateFromDateTime_(_dateTimeStr(r.clocked_at));
     if (!bizDate || !mi || bizDate.slice(0, 7) !== mi.label) return;
     const inRange = !(r.within_range === false || String(r.within_range).toLowerCase() === 'false');
     byDay[bizDate] = byDay[bizDate] || inRange; // その日に1回でも範囲内なら範囲内
+    if (!same && name && r.name) { const k = String(r.name); (otherDays[k] = otherDays[k] || {})[bizDate] = true; }
   });
+  const otherNames = {};
+  Object.keys(otherDays).forEach(k => { otherNames[k] = Object.keys(otherDays[k]).length; });
   const leaveSet = new Set((leaveRows || [])
-    .filter(r => String(r.store_id) === String(storeId) && (r.name || '') === name)
+    .filter(r => String(r.store_id) === String(storeId) && (anyName || invoiceNameMatch_(name, r.name)))
     .map(r => String(_dateStr(r.leave_date) || '')));
   const days = Object.keys(byDay).sort();
   return {
     days: days,
     outOfRange: days.filter(d => !byDay[d]),
     onLeave: days.filter(d => leaveSet.has(d)),
+    otherNames: otherNames,
   };
+}
+
+// 「日火木」のような曜日の文字 → JS の曜日の番号（日=0）の配列
+function invoiceWeekdays_(text) {
+  const out = [];
+  String(text == null ? '' : text).split('').forEach(ch => { const i = '日月火水木金土'.indexOf(ch); if (i >= 0 && out.indexOf(i) < 0) out.push(i); });
+  return out.sort();
+}
+
+// 契約の名前と打刻の名前が同じ人か。打刻の名前は自由入力（2026-10-28〜）なので、空白の有無と、名字だけ・名前だけの入力を同じ人とみる。
+// 契約の名前が空なら、名前なしの打刻だけが合う。
+function invoiceNameMatch_(contractName, punchName) {
+  const a = String(contractName || '').replace(/[\s\u3000]+/g, ''), b = String(punchName || '').replace(/[\s\u3000]+/g, '');
+  if (!a || !b) return a === b;
+  return a === b || a.indexOf(b) === 0 || b.indexOf(a) === 0 || (b.length >= 2 && a.indexOf(b) >= 0) || (a.length >= 2 && b.indexOf(a) >= 0);
 }
 
 // 契約で決めた基準日数（その月に入る約束の回数）。打刻の予定から決める契約（schedule・空）は null を返す。
@@ -8252,6 +8278,10 @@ function invoiceContractBaseDays_(mode, fixed, period) {
   if (mode === 'calendar') return mi.daysInMonth;
   if (mode === 'week3') return mi.daysInMonth >= 30 ? 13 : 12;
   if (mode === 'half') return Math.ceil(mi.daysInMonth / 2);
+  if (mode === 'weekday') {
+    const wd = invoiceWeekdays_(fixed);
+    return wd.length ? invoiceBaseDays_({ type: 'weekday', weekdays: wd }, period) : null;
+  }
   return null;
 }
 
@@ -8277,17 +8307,20 @@ function _invoiceContractActive_(c, period) {
 function buildInvoiceDraftLines_(payeeId, period, data) {
   if (!_invoiceMonth_(period)) throw new Error('対象月の形式が違います: ' + period);
   const lines = [];
+  // その月にその店で有効な契約の数（請求先をまたいで数える）。1件だけの店は打刻を名前で分けない
+  const perStore = {};
+  (data.contracts || []).forEach(c => { if (_invoiceContractActive_(c, period)) perStore[String(c.store_id)] = (perStore[String(c.store_id)] || 0) + 1; });
   (data.contracts || [])
     .filter(c => String(c.payee_id) === String(payeeId) && _invoiceContractActive_(c, period))
     .forEach(c => {
       const storeId = String(c.store_id);
       const staff = c.staff_name || '';
-      const att = invoiceAttendanceDays_(data.attendance, data.leaves, storeId, staff, period);
+      const att = invoiceAttendanceDays_(data.attendance, data.leaves, storeId, staff, period, perStore[storeId] === 1);
       const base = {
         contract_id: c.id, store_id: storeId,
         store_code: (data.storeCodes || {})[storeId] != null ? String(data.storeCodes[storeId]) : '',
         store_name: (data.storeNames || {})[storeId] || storeId,
-        staff_name: staff, dates: att.days, out_of_range: att.outOfRange, on_leave: att.onLeave,
+        staff_name: staff, dates: att.days, out_of_range: att.outOfRange, on_leave: att.onLeave, other_names: att.otherNames,
       };
       if (c.kind === 'per_visit') {
         const unit = Math.floor(Number(c.amount) || 0);
@@ -8345,6 +8378,7 @@ function recomputeInvoiceLines_(submitted, draftLines) {
       }
       if (d.out_of_range && d.out_of_range.length) flags.push(label + ' 店から離れた場所での打刻: ' + d.out_of_range.join(', '));
       if (d.on_leave && d.on_leave.length) flags.push(label + ' 休み申請の日に打刻: ' + d.on_leave.join(', '));
+      if (d.other_names && Object.keys(d.other_names).length) flags.push(label + ' 契約の名前と違う名前の打刻: ' + Object.keys(d.other_names).map(k => k + ' ' + d.other_names[k] + '日').join('、'));
       return;
     }
     const note = String(s.note || '').trim();
@@ -8903,8 +8937,9 @@ function invoiceValidateContract_(c) {
   if (['monthly', 'per_visit'].indexOf(c.kind) < 0) e.push('種類（月額・回数×単価）を選んでください');
   if (!(Number(c.amount) > 0) || Math.floor(Number(c.amount)) !== Number(c.amount)) e.push(c.kind === 'per_visit' ? '単価を円で入れてください' : '月額を円で入れてください');
   if (c.kind === 'monthly') {
-    if (['schedule', 'calendar', 'fixed', 'week3', 'half', ''].indexOf(c.base_days_mode || '') < 0) e.push('基準日数の決め方が違います');
+    if (['schedule', 'calendar', 'fixed', 'week3', 'half', 'weekday', ''].indexOf(c.base_days_mode || '') < 0) e.push('基準日数の決め方が違います');
     if (c.base_days_mode === 'fixed' && !(Number(c.base_days_fixed) >= 1 && Number(c.base_days_fixed) <= 31)) e.push('固定の基準日数は1〜31で入れてください');
+    if (c.base_days_mode === 'weekday' && !invoiceWeekdays_(c.base_days_fixed).length) e.push('曜日固定は、曜日を「日火木」のように入れてください');
   }
   if (c.from_month && !_invoiceMonth_(c.from_month)) e.push('開始月の形式が違います（例: 2026-10）');
   if (c.to_month && !_invoiceMonth_(c.to_month)) e.push('終了月の形式が違います（例: 2027-03）');

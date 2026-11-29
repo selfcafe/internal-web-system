@@ -12,7 +12,7 @@
     approved: { label: '確認済み', bg: '#dcfce7', fg: '#166534' },
   };
   var KIND = { monthly: '月額（日割り）', per_visit: '回数×単価', oneoff: '単発の作業', expense: '経費', discount: '値引き' };
-  var BASE = { schedule: '打刻の予定から（毎日・曜日固定）', week3: '週3回（曜日は自由。月13回・28日の月は12回）', half: '月の半分の日数（30日の月は15回・31日は16回）', calendar: '月の日数', fixed: '固定' };
+  var BASE = { schedule: '打刻の予定から（毎日・曜日固定）', week3: '週3回（曜日は自由。月13回・28日の月は12回）', half: '月の半分の日数（30日の月は15回・31日は16回）', weekday: '曜日固定（右の欄に 日火木 のように）', calendar: '月の日数（毎日）', fixed: '固定（右の欄に日数）' };
   var A = { token: null, periods: [], period: null, data: null, open: {} };
   var BTN = 'border:none;border-radius:6px;cursor:pointer;font-family:inherit;font-weight:600;';
   var INPUT = 'box-sizing:border-box;border:1px solid #ddd;border-radius:6px;padding:7px 9px;font-size:14px;font-family:inherit;';
@@ -144,7 +144,7 @@
     var html = '<div style="margin-top:8px;border-top:1px dashed #ddd;padding-top:8px">';
     if (!p.contracts.length) html += '<div style="font-size:12px;color:#666">契約がありません。</div>';
     p.contracts.forEach(function (c) {
-      var base = c.kind === 'monthly' ? '基準日数: ' + (c.base_days_mode === 'fixed' ? c.base_days_fixed + '日（固定）' : BASE[c.base_days_mode || 'schedule']) : '';
+      var base = c.kind === 'monthly' ? '基準日数: ' + (c.base_days_mode === 'fixed' ? c.base_days_fixed + '日（固定）' : c.base_days_mode === 'weekday' ? '曜日固定（' + esc(c.base_days_fixed) + '）' : BASE[c.base_days_mode || 'schedule']) : '';
       html += '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;padding:4px 0">'
         + '<b>' + esc(storeName(c.store_id)) + '</b>' + (c.staff_name ? '（' + esc(c.staff_name) + '）' : '')
         + '<span>' + KIND[c.kind] + ' ' + yen(c.amount) + (c.kind === 'per_visit' ? '／回' : '／月') + '</span>'
@@ -226,7 +226,7 @@
       + '<span id="ainv-c-amount-label">' + (c.kind === 'per_visit' ? '単価（税込）' : '月額（税込）') + '</span><input id="ainv-c-amount" type="number" min="1" value="' + esc(c.amount) + '" style="' + INPUT + 'width:160px">'
       + '<span class="ainv-monthly">基準日数</span><div class="ainv-monthly" style="display:flex;gap:6px;align-items:center"><select id="ainv-c-base" onchange="ainvKindChange()" style="' + INPUT + '">'
       + Object.keys(BASE).map(function (k) { return '<option value="' + k + '"' + ((c.base_days_mode || 'schedule') === k ? ' selected' : '') + '>' + BASE[k] + '</option>'; }).join('')
-      + '</select><input id="ainv-c-fixed" type="number" min="1" max="31" value="' + esc(c.base_days_fixed) + '" placeholder="日数" style="' + INPUT + 'width:80px"></div>'
+      + '</select><input id="ainv-c-fixed" type="text" value="' + esc(c.base_days_fixed) + '" placeholder="日数・曜日" style="' + INPUT + 'width:100px"></div>'
       + '<span>期間</span><div style="display:flex;gap:6px;align-items:center"><input id="ainv-c-from" type="month" value="' + esc(c.from_month) + '" style="' + INPUT + '">〜<input id="ainv-c-to" type="month" value="' + esc(c.to_month) + '" style="' + INPUT + '"></div>'
       + '<span>メモ</span><input id="ainv-c-note" value="' + esc(c.note) + '" style="' + INPUT + '">'
       + '</div><div style="font-size:11px;color:#666;margin-top:6px">やめた契約は削除せず、終了月を入れてください（削除すると過去の月の下書きにも出なくなります）。「打刻の予定から」は業務管理のスタッフごとの予定（N日に1回・曜日）で基準日数を決めます。</div>'
