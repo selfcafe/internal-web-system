@@ -8160,7 +8160,7 @@ function setNewStoreCheckTrigger() {
 // 設計書: selfcafe-automation リポジトリの docs/partner-invoice-design.md
 //
 // 請求書は「請求先」（業者コードの持ち主＝個人または会社）ごとに1枚。明細は1行1件で、行の種類は
-//   monthly  … 月額の日割り（月額 ÷ 基準日数 × 出勤日数、切り捨て。出勤日数は打刻から）
+//   monthly  … 月額の日割り（月額 ÷ 基準日数 × 出勤日数、1円未満切り上げ。出勤日数は打刻から）
 //   per_visit… 回数×単価（回数の初期値は打刻の日数）
 //   oneoff   … 単発の作業（リフレッシュ清掃など）
 //   expense  … 経費（立替。領収書が必須）
@@ -8173,7 +8173,9 @@ function setNewStoreCheckTrigger() {
 // ================================================================
 const SHEET_INVOICE_CONTRACTS = 'invoice_contracts';
 // kind: monthly | per_visit。amount: monthly は月額、per_visit は単価（どちらも税込の円）。
-// base_days_mode: schedule（打刻の予定から。既定）| calendar（月の日数）| fixed（base_days_fixed 日）。
+// base_days_mode: schedule（打刻の予定から。既定）| calendar（月の日数）| fixed（base_days_fixed 日）
+//   | week3（週3回・曜日は自由。月13回、28日の月は12回）| half（月の半分の日数。30日の月は15回、31日の月は16回）。
+//   曜日が決まっている店は schedule のまま（打刻の予定の「曜日」でその月の曜日を数える）。
 // staff_name: 打刻で選ぶ名前。店にスタッフ名の登録が無い店は空文字（打刻も名前なしで記録される）。
 // from_month / to_month: 'yyyy-MM'。to_month が空なら終わりなし。
 const INVOICE_CONTRACT_COLS = ['id','payee_id','store_id','staff_name','kind','amount','base_days_mode','base_days_fixed','from_month','to_month','note'];
@@ -8240,13 +8242,27 @@ function invoiceAttendanceDays_(attendanceRows, leaveRows, storeId, staffName, p
   };
 }
 
-// 月額の日割り。出勤日数が基準日数を超えても月額まで（over_base の印）。端数は切り捨て。
+// 契約で決めた基準日数（その月に入る約束の回数）。打刻の予定から決める契約（schedule・空）は null を返す。
+// week3: 曜日が決まっていない週3回の店（2026-11-29 決定。月13回、28日の月は12回で満額。29日の月は未決で、ここでは12回）
+// half : 月の半分の日数（巣鴨など。月の日数 ÷ 2 を切り上げ）
+function invoiceContractBaseDays_(mode, fixed, period) {
+  const mi = _invoiceMonth_(period);
+  if (!mi) return null;
+  if (mode === 'fixed' && Number(fixed) > 0) return Math.floor(Number(fixed));
+  if (mode === 'calendar') return mi.daysInMonth;
+  if (mode === 'week3') return mi.daysInMonth >= 30 ? 13 : 12;
+  if (mode === 'half') return Math.ceil(mi.daysInMonth / 2);
+  return null;
+}
+
+// 月額の日割り。出勤日数が基準日数を超えても月額まで（over_base の印）。
+// 端数は1円未満切り上げ（業務委託契約書 2026-11-17 の決まり。前は切り捨てだった）。
 function invoiceMonthlyAmount_(fullAmount, baseDays, days) {
   const full = Math.floor(Number(fullAmount) || 0);
   const base = Math.floor(Number(baseDays) || 0);
   const d = Math.max(0, Math.floor(Number(days) || 0));
   if (full <= 0 || base <= 0) return 0;
-  return Math.floor(full * Math.min(d, base) / base);
+  return Math.ceil(full * Math.min(d, base) / base);
 }
 
 // 契約がその月に有効か
@@ -8278,10 +8294,8 @@ function buildInvoiceDraftLines_(payeeId, period, data) {
         lines.push(Object.assign(base, { kind: 'per_visit', unit_price: unit, count: att.days.length, auto_count: att.days.length, amount: unit * att.days.length }));
         return;
       }
-      let baseDays;
-      if (c.base_days_mode === 'fixed' && Number(c.base_days_fixed) > 0) baseDays = Math.floor(Number(c.base_days_fixed));
-      else if (c.base_days_mode === 'calendar') baseDays = _invoiceMonth_(period).daysInMonth;
-      else baseDays = invoiceBaseDays_(invoiceScheduleFor_(storeId, staff, data.staffMap, data.scheduleMap, data.storeDefaultScheduleMap), period);
+      let baseDays = invoiceContractBaseDays_(c.base_days_mode, c.base_days_fixed, period);
+      if (baseDays == null) baseDays = invoiceBaseDays_(invoiceScheduleFor_(storeId, staff, data.staffMap, data.scheduleMap, data.storeDefaultScheduleMap), period);
       const full = Math.floor(Number(c.amount) || 0);
       lines.push(Object.assign(base, {
         kind: 'monthly', full_amount: full, base_days: baseDays,
@@ -8889,7 +8903,7 @@ function invoiceValidateContract_(c) {
   if (['monthly', 'per_visit'].indexOf(c.kind) < 0) e.push('種類（月額・回数×単価）を選んでください');
   if (!(Number(c.amount) > 0) || Math.floor(Number(c.amount)) !== Number(c.amount)) e.push(c.kind === 'per_visit' ? '単価を円で入れてください' : '月額を円で入れてください');
   if (c.kind === 'monthly') {
-    if (['schedule', 'calendar', 'fixed', ''].indexOf(c.base_days_mode || '') < 0) e.push('基準日数の決め方が違います');
+    if (['schedule', 'calendar', 'fixed', 'week3', 'half', ''].indexOf(c.base_days_mode || '') < 0) e.push('基準日数の決め方が違います');
     if (c.base_days_mode === 'fixed' && !(Number(c.base_days_fixed) >= 1 && Number(c.base_days_fixed) <= 31)) e.push('固定の基準日数は1〜31で入れてください');
   }
   if (c.from_month && !_invoiceMonth_(c.from_month)) e.push('開始月の形式が違います（例: 2026-10）');

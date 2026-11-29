@@ -12,7 +12,7 @@
     approved: { label: '確認済み', bg: '#dcfce7', fg: '#166534' },
   };
   var KIND = { monthly: '月額（日割り）', per_visit: '回数×単価', oneoff: '単発の作業', expense: '経費', discount: '値引き' };
-  var BASE = { schedule: '打刻の予定から', calendar: '月の日数', fixed: '固定' };
+  var BASE = { schedule: '打刻の予定から（毎日・曜日固定）', week3: '週3回（曜日は自由。月13回・28日の月は12回）', half: '月の半分の日数（30日の月は15回・31日は16回）', calendar: '月の日数', fixed: '固定' };
   var A = { token: null, periods: [], period: null, data: null, open: {} };
   var BTN = 'border:none;border-radius:6px;cursor:pointer;font-family:inherit;font-weight:600;';
   var INPUT = 'box-sizing:border-box;border:1px solid #ddd;border-radius:6px;padding:7px 9px;font-size:14px;font-family:inherit;';

@@ -60,8 +60,13 @@ function runPartnerInvoiceTests() {
   check('出勤日: 営業日で数え、同じ日は1日', invoiceAttendanceDays_(att, leaves, 'kouta', 'スタッフA', '2026-09'),
     { days: ['2026-09-01', '2026-09-03', '2026-09-05', '2026-09-30'], outOfRange: ['2026-09-03'], onLeave: ['2026-09-05'] });
 
-  // ④ 日割り（切り捨て・上限は月額）
-  check('日割り: 25,000円 31日中30日＝24,193円（切り捨て）', invoiceMonthlyAmount_(25000, 31, 30), 24193);
+  // ④ 日割り（1円未満切り上げ・上限は月額）
+  check('日割り: 25,000円 31日中30日＝24,194円（切り上げ）', invoiceMonthlyAmount_(25000, 31, 30), 24194);
+  check('日割り: 33,000円 13回中10回＝25,385円（切り上げ）', invoiceMonthlyAmount_(33000, 13, 10), 25385);
+  // ④-2 契約で決めた基準日数（週3回・月の半分）
+  check('基準日数: 週3回は30日・31日の月が13回、28日の月が12回', ['2026-11', '2026-12', '2027-02'].map(function (p) { return invoiceContractBaseDays_('week3', '', p); }), [13, 13, 12]);
+  check('基準日数: 月の半分は30日の月が15回、31日の月が16回、28日の月が14回', ['2026-11', '2026-12', '2027-02'].map(function (p) { return invoiceContractBaseDays_('half', '', p); }), [15, 16, 14]);
+  check('基準日数: 打刻の予定から決める契約は null（予定を見る）', [invoiceContractBaseDays_('schedule', '', '2026-11'), invoiceContractBaseDays_('', '', '2026-11'), invoiceContractBaseDays_('fixed', 15, '2026-11'), invoiceContractBaseDays_('calendar', '', '2026-11')], [null, null, 15, 30]);
   check('日割り: 15,000円 30日中28日＝14,000円', invoiceMonthlyAmount_(15000, 30, 28), 14000);
   check('日割り: 基準日数を超えても月額まで', invoiceMonthlyAmount_(20000, 16, 20), 20000);
   check('日割り: 0日＝0円', invoiceMonthlyAmount_(30000, 30, 0), 0);
@@ -93,6 +98,12 @@ function runPartnerInvoiceTests() {
   check('下書き(会社): 桜山は回数×単価（2,750円×5回）', [lines[1].kind, lines[1].unit_price, lines[1].count], ['per_visit', 2750, 5]);
   check('下書き(会社): 原（スタッフC）は月の日数30日中29日', [lines[3].staff_name, lines[3].base_days, lines[3].days], ['スタッフC', 30, 29]);
   check('下書き(会社): 御器所は固定15日', [lines[0].base_days, lines[0].days], [15, 15]);
+  var w3 = buildInvoiceDraftLines_('w3', '2026-09', { contracts: [
+    { id: 'w1', payee_id: 'w3', store_id: 'kamejima', staff_name: '', kind: 'monthly', amount: 33000, base_days_mode: 'week3' },
+    { id: 'w2', payee_id: 'w3', store_id: 'gokiso', staff_name: '', kind: 'monthly', amount: 20000, base_days_mode: 'half' }],
+    attendance: att2, leaves: [], staffMap: {}, scheduleMap: {}, storeDefaultScheduleMap: {}, storeNames: {}, storeCodes: { kamejima: 64, gokiso: 34 } });
+  check('下書き: 月の半分（15回中15回＝満額）・週3回（13回を超えても月額まで）', w3.map(function (l) { return [l.base_days, l.days, l.amount, l.over_base]; }), [[15, 15, 20000, false], [13, 28, 33000, true]]);
+  check('契約: 週3回・月の半分は誤りなし', [invoiceValidateContract_({ payee_id: 'p1', store_id: 'x', kind: 'monthly', amount: 33000, base_days_mode: 'week3' }), invoiceValidateContract_({ payee_id: 'p1', store_id: 'x', kind: 'monthly', amount: 20000, base_days_mode: 'half' })], [[], []]);
   var lines2 = buildInvoiceDraftLines_('sato', '2026-09', data);
   check('下書き(個人): 亀島 15,000円 30日中28日＝14,000円', lines2.map(function (l) { return l.amount; }), [14000]);
 
