@@ -165,6 +165,13 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - 管理者判定を「文章の内容」で行う方式もユーザーと検討したが、誰でも`完了 No.3`等でステータスを変えられてしまう(特にグループトーク化後)ため、**管理者方式(ユーザーID)のまま維持と確定**
 - テスト用投稿(No.2「(No.1)返信テスト」、No.3「テスト送信」)が残っている。テスト完了後に管理者ポータルから削除してよい
 
+### 6.1 バグ報告の自動調査(2026-10-18〜)
+- **流れ**: 新しい報告(ポータル・LINE WORKSとも`submitBugReport`)→ `_dispatchNotifies_`の`bugReportNew`(`isNew`付きのときだけ)→ `dispatchBugTriage_`が GitHub に`repository_dispatch`(`bug-report`、`client_payload.no`)を送る → `.github/workflows/bug-report-triage.yml` が①未対応なら「受け付けました。内容を確認して調査しています」と返信して対応中にする(ユーザー了承済み)②Claude(claude-code-action、指示は`.github/bug-triage-prompt.md`)が調査して`triage-report.md`を書く③コードを直していれば`bugfix/report-N`ブランチに置く(本番には出さない)④結果を`notifyOwnerBugTriage`で**塩川さん(塩川用Bot)だけ**に送る。
+- **承認後の作業は人が行う**: 本番の設定の書き換え・デプロイ・最終返信・完了への変更は、塩川さんの承認を受けてから Claude Code のセッション(または管理画面)で行う。自動ではしない。
+- **本番データは読むだけ**: Claude は`scripts/portal_read.py`(読み取り用の GET action だけを呼ぶ。パスワード類・口座情報・単価・担当者のパスワードを出力から消す)しか使えない(`--allowedTools`で Bash をこれだけに絞っている)。リポジトリが公開で Actions のログも公開なので、報告の中身や本番データをログに出さない。
+- **必要な設定**: GitHub Secrets `ANTHROPIC_API_KEY`(調査に使う。1件ごとに利用料がかかる)・`PORTAL_SCRIPT_KEY`(既存)。GAS のスクリプト プロパティ `GITHUB_DISPATCH_TOKEN`(selfcafe/internal-web-system の Contents: Read and write を持つ fine-grained トークン)。どちらかが無いと自動調査は動かないが、報告の受け付け・通知は今まで通り。
+- **手で再実行**: `gh workflow run bug-report-triage.yml --repo selfcafe/internal-web-system -f report_no=8`(すでに対応中・完了なら受け付けの返信は送らない)。
+
 **将来構想(未実装)**: 完成後、Botを「バグ報告」グループトーク(報告者と管理者が同じグループ)へ移す予定。その場合も管理者判定はユーザーID方式(`_isBugReportAdmin_`)のまま使える。未確認事項: グループ内の全メッセージがBotに届くか、コールバックにchannelIdがどう入るか、グループ宛ての送信API。グループでは全発言が報告として登録される点(お礼等)の扱いも要検討。
 
 **過去の事故**: 2026-09-15、このBotのコードだけgit未コミットのままclaspで直接本番投入していたため、翌々日のGitHub Actions経由デプロイ(gas_backend.gsの内容でclasp push)で本番から消えた。以後、この種のBotコードは必ず`gas_backend.gs`にコミットしてからデプロイすること(`createBugReportBotJWT_`直上のコメント参照)。
@@ -180,7 +187,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - 端末のlocalStorageに今どの範囲が入っているかは`settings_scope`(`'all'`/`'store:<id>'`、無ければ従来の全店舗分扱い)。
 - 安全策: 全店舗分が無い端末では①管理画面を開かない(`showPage`・`submitSiteLogin`)②上の2キーを`_gasSaveSetting`で丸ごと保存しない(他店舗分が消えるため。店舗ごとの変更は`_gasMergeSetting`)③読み込み失敗時に端末の前回分が別店舗の分ならチェックシートを出さない。
 - 応答速度(GAS側の処理時間)は全店舗分と大差なく約2.4秒。減ったのは転送量で、通信の弱い端末ほど効く。
-- 全店舗のパスワード・管理者PINが全端末に届き開発者ツールで見られる点は、ユーザー判断で対策不要(そういう相手を想定した作りではない)。
+- ~~全店舗のパスワード・管理者PINが全端末に届き開発者ツールで見られる点は、ユーザー判断で対策不要~~ → 2026-10-17にユーザー判断で取り消し、ログインの確認を作り直した(8章「ログインの確認(通行証)」)。
 
 ### 7.2 【対応済み・参考】設定の読み込み失敗時のチェック項目欠落(バグ報告No.4、commit `b9cbfcb`)
 
@@ -190,6 +197,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 
 - 「売上超過」(ステラ実売上>補充数)の通知は削除済み。入力が補充数だけで、補充は在庫が減った時だけ行う運用のため、補充0の日に売れるだけで必ず誤報になっていた。
 - **盗難疑い方向(補充>売上)の通知も2026-10-05に停止**(commit `87c8357`)。現地の状況と突き合わせて判定の正しさを実証できておらず、千種で「補充24個／ステラ実売上0個」の通知が出ていた。`WATER_STOCK_MISMATCH_NOTIFY_ENABLED = false`で送信だけ止め、計算・チェックポイント更新は継続(再開時にcarryOverが途切れないように)。再開はユーザーが判断する。
+- チェックシートの「ステラ商品(参考在庫・入力不要)」(理論在庫)も2026-10-28から非表示(`CHECKSHEET_SHOW_STERA_ESTIMATE`)。ステラ取込みの停止(7.4)で数字が古いまま残り、現場から質問が出たため。取込みを再開したら`true`に戻す。
 - 「残り在庫：N個」表示は全商品で非表示。ロジックは残してあり、`index.html`の`CHECKSHEET_SHOW_REMAINING_STOCK`を`true`に戻せば復活する。
 - 棚卸表が本格始動したら「前回在庫+補充−売上≠現在在庫」の形で両方取り入れ直す予定(ユーザーが判断する。それまで勝手に再開しない)。
 
@@ -273,12 +281,13 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **直接修正時の権限**: 棚卸集計スプレッドシートを直接直すときは、実行アカウントに編集権限があるか先に確認する(閲覧のみで403になった前例あり)。
 - **オーナーの方針**:
   - 棚卸集計スプレッドシートは「仮運用、別のものへ移行の可能性あり」。抜本的な再設計は本格運用が決まってから。
-  - 棚卸表タブの「準備中」バッジは意図的に残している。
+  - 棚卸表タブの「準備中」バッジ・「試験段階」の表示は、11/1の全店ポータル化にあわせて外した(2026-10-29、ユーザー指示)。
 - **原価率の定義**: 原価率 = 全消費額 ÷ 月内売上(会費 + ステラのオプション販売 + ドロップイン)。
   - 実装済みは販売品類(ステラ)だけ。会費の店舗別集計は未着手(粒度を上司に確認してから)。
   - アペックス/トーヨーはステラを通らないので、商品単位の売上原価率は出せない。
 
 ### チェックシート
+- **集計表(ドリンクマシンのメーター、2026-10-18〜)**: 中身(計算・入力画面・月の表・使う店の設定)は`meter-core.js`(`MeterCore`)で、ポータルと単独ページ`meter.html`の両方が使う。ポータルでは、紐づいた店だけチェックシートに「集計表」タブ(`updatePartnerMeterTabVisibility`)、管理画面は業務タブ「集計表」(`renderMeterAdmin`→`MeterCore.mountAdmin`、「店ごとの集計表」「使う店の設定」)。機械の表示は金種(売価)ごとの累計杯数で、その日に読んだ累計を入れると前回の記録との差で杯数、杯数×売価でメーター上の金額を出す(サブスク分も含むので実売上ではない。実売上の出し方は要検討)。入力中の数字は`MeterCore.s.draft`に持つ(チェックシートは裏で描き直されるため)。使う店と機械・金種は設定`meter_config`({店舗ID:{machines:[{label,prices}]}}、外した店は null)で、管理者が「使う店の設定」でチェックを入れて紐づける。記録はメインDBの`meter_readings`(店舗×日付×機械×slot、`getMeterReadings`/`saveMeterReading`は店舗、`saveMeterReadingsBulk`は管理者/スクリプト)。スプレッドシートの台帳「集計表YY.M月」からの取り込みは selfcafe-automation の`scripts/portal_meter.py`。ポータルの表は`thead tr`に緑の背景があるので、`meter-core.js`の中で`.mc-root thead tr`を透明にしている。メーターの杯数＝売上シートの杯数＋サブスク(オフィス決済)杯数で合う(2026-10-18確認)。実売上は売上シートで管理しているので、集計表では考えない(FCへの支払通知書を自動化するときにユーザーが説明する)。紐づいた店には、店舗画面の上に「集計表はポータルで入力」のお知らせを閉じるまで出す(`meter-notice`、10/20から切り替え)。布袋は名鉄へ毎日売上を報告するので、`meter_config`の`salesReport: true`(「使う店の設定」のチェック)で、入力画面と月の表に総売上・税抜・消費税・客数を出す(2026-10-29〜、元の台帳の「売上報告」欄の代わり。税抜=総売上÷1.1を四捨五入、消費税=総売上−税抜)。月の集計表は「⬇ CSVで保存」で、表示中の月を CSV(UTF-8・BOM付き、Excel で開ける)に保存できる(`MeterCore.downloadMonthCsv`、2026-11-02 新守山から経理用に依頼)。列は金種ごとの杯数・累計、杯数合計、金額、(売上報告の店は税抜・消費税)、メモ。
 - **期間**: 暦月で、猶予期間は無い。`updateChecksheetField`は「今日」ではなく編集した`dayKey`から期間を決める。
 - **デイリーカウント対象**: 全店共通の1ルール(`_checksheetProductColumns`)。
   - apex/toyo/cs3は全商品、otherはペーパータオル・ストロー・トイレットペーパー、salesは水だけ。
@@ -297,8 +306,13 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **Firebaseのルール**: Firebase RTDBのセキュリティルールはコンソールにしか無い。新しいパスを足したらルールにも追加する(`curl <db>/<path>.json`で"Permission denied"が出るかで確認できる)。
 - **CSSの罠**: グローバルの`input[type=number]{min-height:38px}`と、モバイルの`font-size:16px !important`には、インライン指定では勝てない。ID付きセレクタで上書きする。
 - **表示店舗の設定**: 除外リスト方式(`store_checksheet_cfg`/`store_product_cfg`)。複数店舗の変更は1回の読み込み・1回の同期にまとめる。
+- **取扱商品の台帳**(2026-10-30〜、ユーザー指示「台帳が正」): 別スプレッドシート「取扱商品の台帳（店舗×商品）」(ID は Script Properties `PRODUCT_LEDGER_SHEET_ID`、システム一式のフォルダ内)。1行目エリア・2行目店舗名・3行目店舗ID・4行目から商品(B列=商品名、C列=メモ)、マスはチェックボックス。台帳→ポータルは管理画面「商品・棚卸 › 取扱商品の台帳」の`previewProductLedger`→`applyProductLedger(sig)`(sig が違えば止める、`saveSettingMerge`に`skipLedger`)。ポータル→台帳は`saveSetting`/`saveSettingMerge`で`store_product_cfg`が変わると`_ledgerReflectPortalChange_`が変わったマスだけ書く。店舗・商品の増減は`buildProductLedger`(作り直し、未反映分は消える)。台帳に無い商品名・店舗は今の設定のまま残す。ユーザーと店ごとのメニュー変更を進めるときは、台帳を直して違いを見せ、確認をもらってから反映する。人向けの説明は台帳の「使い方」タブ・admin-guide.html `#product-ledger`・HANDOVER.md 1-3。
+- **ドリンクの料金の写真と料金台帳**(2026-10-30〜): 店ごと・機械ごとにドリンクの値段が違うため。settings `price_photo_request.on` の間、店の画面の上に`#price-photo-card`(`loadPricePhotoCard`、機械1台ずつ撮影)。撮影直後に`_checkPricePhotoQuality`(短辺900px未満・平均輝度35未満・800pxに縮めたラプラシアン分散60未満で警告、「このまま送る」も可)。`savePricePhotos`(店舗の通行証)→ main DB `price_photos`(読み取り中)→ `_notify` pricePhotoNew → `dispatchPricePhotoRead_` → repository_dispatch `price-photo` → `.github/workflows/price-photo-read.yml` → `scripts/read_price_photo.py`(`getPricePhotoImages`で元画像を受け取り、claude-opus-5-5 の構造化出力で読む)→ `setPricePhotoResult`(読み取り済み=台帳に書く／撮り直し=理由を店に出す／読み取り失敗=仕組み側の失敗)。台帳は別スプレッドシート「ドリンク料金の台帳（本部用）」(Script Properties `PRICE_LEDGER_SHEET_ID`、店×機械の行を入れ替え、「標準メニュー」との違いを`rebuildPriceLedgerDiff_`)。管理画面「設定 › ドリンク料金 › 写真の提出状況」。台帳は本部だけ(パートナーに見せない、ユーザー決定)。お願いを出すのはユーザーのOKのあと(全店移行後・メニュー変更時の予定)。
+- **店舗別のドリンクメニュー**(2026-11-17〜、ユーザー依頼「都度変更できるように」「管理画面でも登録でき、マスターとしてスプレッドシートも」): 料金台帳を「ドリンクメニュー・料金の台帳（本部用）」に改名し、「店舗別メニュー」タブ(マスター。1行=1ボタン、店舗ID×機械(n台目)×いつから の行の集まりが1つの版。今日までで一番新しい版が適用中、明日以降は予定)と「メニューと原料」タブ(メニュー名→取扱商品名。「、」区切りで別名・複数原料、機械の種類 アペックス/CS3/トーヨー、空欄=共通)を足した。管理画面「店舗別設定 › ドリンクメニュー」(`renderStoreMenuCfg`、`getStoreMenu`/`saveStoreMenu`=同じ版の行を入れ替え・空なら版を消す)と「ドリンク料金 › 全店のメニュー」(`getStoreMenuList`)。写真の読み取り結果(店舗別の料金タブ)は自動でメニューにせず、管理画面の「読み取り結果を入れる」で下書きにしてから保存する。メニューに要る原料と取扱商品の過不足(`_menuIngredientDiff_`、適用中の版で判定)を出し、チェックしたものだけ`applyMenuIngredients`で store_product_cfg に反映(台帳にも書かれる)。使っていない原料の「表示しない」は初期チェックなし(下の「迷ったら表示する」)。予定の版が適用中になっても原料は自動では変えない(画面を開くと過不足が出る)。「メニューと原料」の初期値は推測を含む(メモに「推測」)。「既存店情報詳細」スプレッドシート(本部の店舗情報、店名・住所タブのメニュー列・新メニュー表タブ)はポータルからは読んでいない(鶴見横堤は「天満橋北と同じ予定」のまま実機と違っていた、2026-11-17)。
+- **取扱商品は「迷ったら表示する」(2026-10-26 ユーザー方針)**: 表示して困ることは少ないが、無くて困ることは多い。表示しないにするのは「機械を外した」「店舗が扱っていないと答えた」など確かな理由があるときだけ。履歴(台帳・請求書・チェックシート)が見つからないことだけを理由に表示しないにしない。経緯: 2026-10-10 の一括反映(selfcafe-automation の portal_product_audit.py、請求書を7〜9月だけで判定)で使っている品を表示しないにしてしまい、「○○が無い」のバグ報告が続いた(No.6・8・9・12)。10/26 に請求書の全期間で全店を照合し直して戻し、同スクリプトも「履歴なし→表示する」・請求書は全期間に直した。管理画面で表示しないにするときは、直近180日に補充・発注の記録がある品なら確認が出る(`getProductUsage`)。
 
 ### 発注・納品
+- **FC店の発注依頼(2026-10-18〜)**: FC店も直営と同じく発注依頼を出し(ポータルかLINE)、本部がアペックスへ発注する。発注タブ・管理画面の発注依頼一覧/履歴のFCタブを出す(以前は隠していた)。選べる品は直営と同じ(店舗別取扱商品)。**FC店は原料に値段を付けない**(2026-10-19 ユーザー決定。卸値表は使わない)。棚卸でもFC店の行は単価・金額を空にする(`saveInventorySnapshot`)。Botへの通知はFC店の店名に「(FC)」を付ける(`sendAmazonOrderToBot_`)。
 - **ケース換算**:
   - 実際数量の単位の既定値は`effectiveActualUnitMode`に一本化している。独自の判定を書くと、ケース単位の商品がバラで確定する事故が再発する。
   - 「納品済み」ボタンは`_markDeliveredInProgress`で二重送信を防いでいる。
@@ -306,10 +320,17 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **管理者の発注依頼一覧・新着依頼カード**(2026-10-16〜): 未対応(`isNew && !denied`)の品だけを出す(`_buildNewCardDetail`)。発注済み・否認済みはカード下の「対応済みの依頼も表示」で店舗ごとに開く。「店舗別に確認」のプルダウンは従来どおり全件。
 - **納品済み・バッジ**: 納品済みボタンは商品ごとに独立(同じ納品予定日でも到着がずれるため)。NEWバッジの既読は`localStorage`の`seen_attention_{店舗}`。
 - **発注数量**: 随時発注の数量自動入力(消費量×1.5)は2026-09-29に廃止。月初発注(`processMonthlyReorder`)は別系統で、基準値をもとに計算し、対象店舗はGmail下書きを作る。今も稼働中。
+- **届いていない発注の差し引き**(2026-10-29〜、`_onOrderPieces_`): 月初発注(アペックス・トーヨー・Amazonの買い物リスト)は「基準値 −(期末在庫 ＋ 届いていない発注)」で数を出す。届いていない発注 = 発注タブに残っている(納品済みになっていない)行のうち、直近`ON_ORDER_RECENT_DAYS`(14)日以内に依頼・発注したもの(否認とその月の月初発注そのものは除く)。現場が依頼を忘れて二重に頼まないため。14日より古い行は「届いたのに納品済みの押し忘れ」とみなして数えない。差し引いた品は、アペックスは`_notifyHeldReorder_`のメール(selfcafe001宛て)、トーヨーは発注メモの下書き、Amazonは買い物リストの列に出す。店舗タブの発注数(R列の数式)には入れていない。
+- **納品済みの押し忘れ防止**(2026-10-29〜、塩川さん「漏れを完全に防止したい」): ①店の画面を開いたとき・ホーム(`goPartnerHome`)で、納品予定日を過ぎた(予定日なしは発注日から`DELIVERY_ASK_DAYS_NO_DATE`=5日)未納品の品を「届きましたか？」と答えるまで聞く(`askOverdueDeliveries`、全画面で他の操作不可。届いた=`_markDeliveredCore`、まだ=端末ごとにその日は聞かない`delivery_snooze_<店>`)。②棚卸の確認画面へ進む前(`goToInventoryConfirm`)は、日付に関係なく発注済み・未納品の品をすべて聞く。③予定日(なしは発注日+5日)から`DELIVERY_OVERDUE_NOTIFY_DAYS`=3日たっても未納品の品を、毎朝`sendDailyOrderNotification`の中で塩川用Botへ店ごとに送る(`notifyOverdueDeliveries_`、試算は`?action=getOverdueDeliveries`管理者/スクリプト)。定数は index.html と gas_backend.gs の両方にあるのでそろえる。練習モードでは聞かない。①②③とも`DELIVERY_CHECK_FROM`(2026-10-29)より前に発注した品は対象外(古い未納品まで出ると混乱するため、ユーザー指示)。
+- **依頼するのは未依頼の行だけ**(2026-10-29〜): `lockGroup`は同じグループの依頼済み・発注済みの行の依頼日・新着を変えない(中村日赤鳥居通で9/30の品が新着に戻った)。依頼のあとは次の依頼用の空の行を出す。
+- **発注タブの注意書きは店舗の機械に合わせる**(2026-10-30〜、ユーザー指示「現場に判別させない」): `renderOrderMachineNote`が`store_machines`から「この店舗の機械は○○です」とその仕入先のルールだけを出す(CS3はアペックスに発注するのでアペックスのルール)。機械が未設定の店だけ従来の見分け方(赤と黒/なっちゃん)を出す。商品一覧の見出しも、見た目の説明はやめて、その店の機械の仕入先にだけ「（この店舗の機械）」を付ける(`vendorPartnerLabel`)。新しい店を足したら機械の設定を忘れない。
+- **アイスの扱い終了**(2026-10-28、全店): 販売品のアイス(名前が「アイス」で始まる sales、レディーボーデン各種)は発注の候補から外す(index.html `isOrderStoppedProduct`、GAS `_orderableProducts_`=LINEの発注依頼の読み取り)。残った在庫を数えて処分できるよう、棚卸・チェックシートには残している。在庫が無くなったら店舗別取扱商品から外してよい。アイスカップ(cs3)は対象外。
 - **手動納品シート**: `MANUAL_DELIVERY_SHEET_ID`はdeploy-gas.ymlで値が差し込まれないため、本番では常に空(未使用)。
 - **忘れ物の運用**: 貴重品は警察に届けたうえでポータルに登録。それ以外も全てポータルに登録する。
 
 ### 在庫差異検知・ステラ
+- **ステラの取り込みは Bot から(2026-11-20〜)**: selfcafe-automation の LINE WORKS Bot(`gas/gbp-photo-bot/SteraDaily.gs`、毎朝5時台)が全店の注文詳細CSV(直近4日分)を `importSteraDailyFromBot`(鍵は `GBP_PHOTO_BOT_API_KEY`)へ送る。PC は要らない。全部そろっている営業日だけを `stera_daily_sales` に入れ替え、注文1行ずつの時刻も `stera_sales_times`(120日分)に残す。10/11 以降は入れ直し済み。下の「2026-10-12以降は停止中」は PC での取り込みの話で、`STERA_IMPORT_STOPPED_AFTER`・`CHECKSHEET_SHOW_STERA_ESTIMATE` はまだ戻していない(戻すのはユーザーの判断)。店名がステラと合わず入らない店がある(戻り値の `unmatchedStores`)。
+- **お菓子・アイスの数の確認(2026-11-24〜、定数の形は11/25〜。まず相川駅前・常滑)**: 設定 `stera_check_stores`(store_id の配列)の店だけ、チェックシート › デイリーカウントの下に出す(`steraCheckCardHtml`)。社長の案で「定数」(棚に並べる数)を使う。定数は店が画面で決める(棚に何個置けるかは店で違うため、ユーザー決定)。補充のたびに、補充前の「棚の残り」を入れ、棚を定数までそろえて記録する(「保存する」とは別のボタン)。棚にあるはずの数 = 前回の補充後の数 − その後の販売数(注文の時刻で分ける)、足りない数 = あるはず − 棚の残り。数えるのは棚だけで、バックヤード・納品は計算に入らない。記録した日の販売数は翌朝に入るので記録は仮(`pending`)で、翌朝の取り込みのあと `_finalizeSteraCounts_` が確定する。最初の記録・定数を決めた/変えただけの記録は基準(`base`)。記録は `stera_stock_count`(定数は par 列のいちばん新しい値)。水は対象外、本部への通知はまだ無い。補充したのに記録しないと次に「計算より多い」と出る。GAS は `getSteraStockCheck`/`saveSteraStockCount`。以前の不採用案(日次の閾値・理論在庫の表示)とは別物。
 - **対象にする基準**: 「ドリンクマシン経由で会員がQRで無料消費できる商品か」で決める。カテゴリ名では判断しない。水は対象(会員かどうかに関わらず必ずステラ決済が発生する)。
 - **名寄せ**:
   - 商品コード(STE0xx)が空欄の行があるので、主キーは商品ID(`prd_`)のほうが安全。味を区別しない商品はグループで合算する(`STERA_SALES_MAPPING`)。
@@ -321,7 +342,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **水の判定**: 差が絶対3個以上かつ30%以上で、1回の検知で即通知する設計(監視カメラ映像の保存期間が約7日のため)。**2026-10-05から送信は停止中**(7.3参照)。
   - 誤検知を疑ったら、その店舗がステラ上で個別公開されていない「水だけ」店舗(除外リスト)ではないかを先に確認する。
 - **理論在庫を水で表示しない理由**: 盗難が続くと「いつも在庫が少ない」と表示され続け、士気が下がる懸念があるため。
-- **処分・店舗間移動**: 処分は月末にしか発生しない。店舗間の移動は月次確認欄に人が記入し、専用機能は作らない(オーナー確定)。
+- **処分・店舗間移動**: 処分は月末にしか発生しない。店舗間の移動は、以前は「月次確認欄に人が記入し専用機能は作らない」方針だったが、2026-10-17のユーザー依頼で複数店舗の担当者向けに専用機能を作った(下の「複数店舗の担当者」)。
 - **不採用が確定した案(再提案しない)**:
   - ステラの理論在庫・入庫機能の活用
   - チェックシート入力のたびにステラを確認しに行く仕組み
@@ -337,11 +358,13 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 ### 業務開始(出勤)・休み申請
 - **基本仕様**:
   - コード上の名前は`attendance`のまま。
-  - 判定は300m固定で、店舗座標は管理者が手入力する。
+  - 判定は300mで、店舗座標は管理者が手入力する。例外は`ATTENDANCE_THRESHOLD_BY_STORE`(赤塚だけ2km。スタッフのスマホが「おおよその位置」しか渡さないため、2026-11-13)。
   - **外部サービスはGoogle内で完結させる、という会社の指示がある**(OSM等は却下)。Wi-Fiによる出勤判定も却下済み。
 - **未打刻リマインド**: ログイン時に「登録スタッフ全員が当日打刻済みか」で判定する。端末ごとに1日1回だけ出し、共有端末には対応しない(オーナー確認済み)。
 - **スケジュール**: weekday型は毎日8:30に判定、interval型は毎月1日9時の`sendMonthlyAttendanceCheck`。スタッフ0名の店舗は店舗デフォルト(`attendance_store_default_schedule`)を使う。
 - **打刻の扱い**: 当日・同一人物の打刻は上書き(1日1行)。位置情報の拒否・タイムアウトなど端末側の失敗はサーバーに残らない。
+- **スタッフ未登録の店**(2026-10-28〜): 名前を手で入れてもらう(`attendance-name-free`、端末に店ごとに前回の名前を残す)。以前は名前なしで記録していた。管理画面でスタッフを登録すれば選ぶ形式・1名モードに戻る。
+- **離れた場所の打刻の開始時刻**(2026-10-28〜、現場の提案): 判定が要確認だと、打刻画面に「実際に業務を始めた時刻」の入力が出る。`setAttendanceStartTime`がその人の今日(営業日)の行の`reported_start`列(末尾、初回に見出しを自動で足す)に書き、管理画面・パートナーの履歴に出す。押し直すと消える。
 - **決定済み方針(未実装)**: 押し忘れブロックを作る場合も、デイリーカウントとチェックシートは対象外。記録が食い違ったら、GPSが正常な限り位置情報を優先する。
 - **休み申請**: 承認なしで即時確定。即時通知は「翌日分」だけで、送り先は`LW_CHANNEL_ID_LEAVE_*`(エリア別)。
 
@@ -354,7 +377,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **設定の監査と復旧**:
   - 変更履歴は`?action=getSettingHistory&key=...`で見られる。
   - 「汚染だ」と思っても、戻す前に履歴を読む。オーナー本人の正規の操作を巻き戻しかけた前例がある。
-  - `getSettings`の応答には全店舗のパスワードと管理者PINが平文で入っているので、ファイルに保存しない。
+  - `getSettings`の応答には(拒否を有効にするまでは)全店舗のパスワードが平文で入っているので、ファイルに保存しない。拒否を有効にした後は管理者の通行証・スクリプトの鍵のときだけ入る(`getSecretSettings`も同じ)。
 
 ### 管理者ガイド・テスト(Playwright)
 - **本番への書き込み防止(必須)**: ローカルの`index.html`も本番`GAS_URL`へ実際に通信する。保存系の関数に届く操作の前に、`script.google.com` / `script.googleusercontent.com` / `firebaseio.com` / `googleapis.com`をroute遮断する。
@@ -383,7 +406,31 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
   - Firebase(他端末への通知)は`index.html`の`<head>`でスタブに差し替え。
   - 練習では配属店の設定に関係なく業務開始・マシン撮影を出す(`adjustSettings`)。位置情報は許可の流れだけ体験し、判定は常に範囲内・どこにも送らない。
 - **案内**(`onboarding-tour.js`): 押す所だけ明るく＋吹き出し、明るい所以外は押せない。章は好きな順・章ごとに修了。修了は`onboarding_log`シートに記録し、管理画面「設定 › ガイダンス › 受講状況」で見る。章のキーは`ONB_CHAPTER_LIST`と`CHAPTERS`でそろえる。
+- **試験運用の管理表**(2026-10-19〜): selfcafe001 のマイドライブのスプレッドシート「ポータル試験運用 テスト店舗の進み具合」。「ガイダンス」の4列だけ`syncOnboardingTrackSheet`が受講記録から毎朝(`sendDailyAttendanceCheck`の最初)書き直し、案内文・送った日・メモは人が入力する。表のIDは Script Properties `ONBOARDING_TRACK_SHEET_ID`(`setOnboardingTrackSheet`)。店は表の店舗名(末尾の「店」を除く)で stores.js・custom_stores の名前と照らす。試しに入れた受講記録は`deleteOnboardingProgress&name=…`で消す(管理者/スクリプト)。人が入力する列(案内文・送った日など)は`setOnboardingTrackValues&column=…&values={店名:値}`、店の行は`addOnboardingTrackStores&rows=[{area,store}]`(既にある店は飛ばす)で書ける(どちらも管理者/スクリプト)。2026-10-28に全71店へ広げた(全店のポータル移行のため)。
+- **業務連絡の枠**(2026-10-29〜): 店舗・管理者とも、公開日から2週間以内の新しいもの2件だけ(`ANNOUNCE_WIDGET_MAX`/`ANNOUNCE_WIDGET_DAYS`)。全部は「過去の業務連絡も見る」。店舗の画面だけ既読・未読があり(詳細を開いたら既読、端末×店舗ごとの localStorage `announce_read_<店舗>`)、未読は太字＋「未読」で、2週間・2件に関係なく読むまで枠に出る。端末で初めて開いたときは2週間より前のものを既読として始める。
 - **画面を変えたら**: 案内は要素のid・class・ボタンの文言で場所を探している。パートナー画面のid・文言を変えたら`onboarding-tour.js`の該当の手順も直し、全章を通すテストで確かめる。
+
+### 複数店舗の担当者(店舗の切り替え・店舗間の在庫移動、2026-10-17〜)
+- **登録**: 管理画面「設定 › 店舗 › 複数店舗の担当者」。settings `multi_store_managers` = `[{id,name,password,stores:[店舗ID…]}]`(店舗別に絞らないキーなので、どの端末にも届く)。パスワードは店舗・管理者・練習用・他の担当者と重ならないよう、登録時と店舗パスワード変更時に確かめる(ログインはパスワードだけで相手を決めるため)。
+- **ログイン・切り替え**: 担当者のパスワードなら、前回見ていた担当店舗(`multi_mgr_last_store_<id>`、無ければ先頭)でパートナー画面を開き、`sessionStorage.multi_mgr`に担当者IDを置く。ヘッダーの下の`#multi-store-bar`(`renderMultiStoreBar`)のボタンで切り替える(担当店が`MSB_MAX_BUTTONS`=8より多いときは、エリアごとの一覧`#msb-select`から選ぶ。社員が巡回して補充を入力する用に全店の担当者を作れるよう、登録画面に「全店を選ぶ」を付けた、2026-11-18)。切り替え(`switchManagedStore`)は別店舗でログインし直すのと同じ手順(未保存のチェックシートを送る→`ensureSettingsScope('store:<id>')`→`showPage('store')`)で、見ていたタブのまま開き直す。
+- **在庫移動**: バーの「在庫移動」から。今いる店舗から出す/今いる店舗へ受け取る×相手の担当店舗×商品(今いる店舗の取扱商品)×数量(バラの数)。GASの`recordInventoryTransfer`が①棚卸集計の`inventory_transfer`タブに1行②`inventory_delivery_auto`に「移動先 +数量」「移動元 −数量」の2行を書く。当月納品として合計されるので、棚卸の消費量・店舗タブ・月初発注・在庫推定は計算を変えずに移動を反映する。取り消し(`cancelInventoryTransfer`)は今月の分だけで、①に`cancelled_at`、②に逆の2行を追記する(行は消さない)。
+- **注意**: GAS側にはログイン確認が無く、担当者IDと担当店舗の照合は入力ミス防止にすぎない(セキュリティの作り直しは別作業)。棚卸を送った後に移動を入れると、`inventory_log`の消費量は古いまま(納品済みボタンと同じ扱い)。練習モード(onboarding)には担当者の機能を入れていない。
+- **どの店からでも送れる在庫移動**(2026-11-12〜、塩川さん「同一担当者じゃなくていい」): 発注タブの上の「🔁 在庫移動（ほかの店へ送る）」(`openStoreTransfer`)→商品・数量(バラ)・送り先の店・メモ→`sendInventoryTransfer`。送った店の当月納品に−(送った月)。受け取る店は画面を開いたとき「在庫移動が届いています」(`askIncomingTransfers`、「届きましたか？」のあと)→「受け取った」で`receiveInventoryTransfer`が受け取った店の当月納品に＋(押した月)。「まだ届いていない」はその日は聞かない(端末ごと`transfer_snooze_<店>`)。受け取られる前は送った店が取り消せる(`cancelSentInventoryTransfer`、−を戻す)。直営どうしだけ(FC店は原料に値段を付けないため。GAS `_isFcStore_`・画面 `REGIONS.fc`)。`inventory_transfer`の末尾に status(''=担当者の移動・その場で確定/移動中/受け取り済み/取り消し)・sent_by・received_at・received_by を足した(`_ensureTransferCols_`が見出しを書く)。移動中は今月・先月のファイルを探す(`_transferSheetIds_`)。送って3日たっても移動中なら毎朝`notifyOverdueTransfers_`が塩川用Botへ。管理画面「履歴 › 店舗間の在庫移動」で地域の今月・先月の移動と金額(単価×数)を見て、本部が代わりに受け取り済み・取り消しできる。担当者の「在庫移動」(上)はその場で確定のまま。
+
+### 店舗巡回(管理者が店の画面に入る、2026-11-18〜)
+- **しくみ**: 管理画面の業務タブ「店舗巡回」(`renderPatrolAdmin`、エリアのタブの店をボタンで並べる)→店を押すと`startPatrol`がその店の画面(チェックシートのタブ)を開く。社員が巡回して補充したときに、店ごとのパスワードで入り直さずに入力するため(ユーザー依頼)。通行証は管理者のままなので、どの店の操作もできる。
+- 巡回中は sessionStorage `patrol='1'` と`site_authed_store`(開いている店)を置き、店の画面の上の帯(`_renderPatrolBar`、`renderMultiStoreBar`の先頭で分岐)で店を替える(`switchPatrolStore`、元の店の未保存分を送ってから)・「管理画面に戻る」(`endPatrol`)。管理画面を開くと(`showPage('admin')`)巡回の状態を消す。
+- 巡回中は店の画面を開いたときの「業務開始の押し忘れ」「届きましたか？」「在庫移動が届いています」を出さない(`isPatrolMode`)。
+- 複数店舗の担当者(下)でも同じことはできるが、管理者でログインする人はこちらが早い。
+
+### ログインの確認(通行証、2026-10-17〜)
+- **しくみ**: ログイン画面のパスワードを`login`(doPost、ロックを取らない)でGASが照合し、通行証(`token`)を返す。端末はsessionStorage `auth_t`に置き、`gasGet`/`gasPost`がすべての通信に`t`として付ける。中身は種類(admin/store/mgr/onb)・使える店舗・パスワードの指紋・期限12時間で、Script Properties `AUTH_SECRET`(初回に自動作成)で署名する。パスワードを変えると古い通行証は使えない。30分操作が無いと自動ログアウトする端末側の動きはそのまま。
+- **判定**: `_authCheck_`(gas_backend.gs)。action ごとの区分は`AUTH_PUBLIC_ACTIONS`(認証なし: login・設定の読み込み・Bot用apiKey付き)/`AUTH_ONB_ACTIONS`(練習)/`AUTH_STORE_ACTIONS`(店舗IDが自分の範囲)/`AUTH_ANY_ACTIONS`(店舗の通行証なら可)で、どれにも無いactionは管理者かスクリプトの鍵だけ。**actionを足したら、どの区分かを必ず決めて一覧に足す**(足し忘れると管理者専用になり、パートナー画面から呼ぶと拒否される)。getOrdersは店舗・担当者なら自分の範囲の行だけ返す。
+- **スクリプト**: Script Properties `PORTAL_SCRIPT_KEY`と同じ文字列を`scriptKey`に付ける(設定名の`key`とぶつからない名前)。selfcafe-automation の`scripts/portal_key.py`(%USERPROFILE%\.config\selfcafe\portal_script_key.txt)、このリポジトリの`scripts/bugreport.py`(環境変数`PORTAL_SCRIPT_KEY`か同じファイル)、`rollover-inventory-year.yml`(Secret `PORTAL_SCRIPT_KEY`)。止めているステラ取込みのスクリプトには付けていない(再開するなら`scriptKey`を足す)。
+- **2段階の切り替え**: Script Properties `AUTH_ENFORCE`が`'1'`でない間は「確かめるが拒否しない」。違反はメインDBの`auth_log`シートに記録(同じaction・理由は10分に1回)、`?action=getAuthLog&scriptKey=...`で読める。`'1'`にすると拒否し、`getSettings`/`getStoreSettings`からパスワード類(store_passwords・admin_pin・onboarding_password、担当者のpassword)を外す。あわせて旧請求書アプリの口座・住所(`invoice_partners`、`AUTH_ADMIN_ONLY_SETTING_KEYS`)と商品の単価(`all_products`の`price`、本部の仕入値。FC店に卸値との差を見せないため)も外す(2026-10-18)。棚卸の単価・金額は`saveInventorySnapshot`が`all_products`の単価で計算し直す(商品設定に無い品だけ端末の値)。index.html のコード内の商品一覧には単価を書かない(公開リポジトリのため)。切り替えは`setAuthEnforce`(on=1/0、管理者かスクリプトの鍵)。デプロイ不要で戻せる。**2026-10-19 12:3x にユーザー指示で拒否を有効にした(AUTH_ENFORCE=1)**。直前の`auth_log`で鍵なしだったのは、通行証を持たない店舗端末(ログインし直しになる)と、selfcafe-automation の`buildAdhocApexOrder`のURL呼び出し(scriptKeyを付けるよう発注側のセッションに連絡済み)。有効化の直後に、公開の設定読み込みにパスワード類が無いこと・通行証なしは拒否・店舗の通行証は自店だけ・練習は決めたactionだけ・scriptKeyで管理者操作ができることを確認した。
+- **店舗パスワードのルール**(2026-10-28〜、ユーザー決定): セルフカフェHPのお店のページのアドレスの最後の部分(https://selfcafe.jp/shop/<県>/<ここ>/)。忘れたらHPで確かめられるようにするため。店舗IDではなくHPの表記に合わせる(例: 中村日赤鳥居通=toriidori、太閤通駅=taikodorieki)。試験運用の20店を10/28に切り替え済み、ほかの店も順に切り替える。
+- **管理者**: 予備の管理者パスワード(index.html の`SITE_PW`)とPINだけで管理画面に入る道は廃止(2026-10-17ユーザー決定)。管理者パスワードは`store_passwords.__admin__`で、管理画面「設定 › 店舗 › パスワード」の一番上で変える(変えると管理者の通行証はすべて無効になりログアウト)。管理者はログイン後`getSecretSettings`でパスワード一覧を読み、管理画面で確認・変更できる(担当者が忘れたときもここで確認する)。店舗パスワードの保存は1店舗分のマージ(`saveSettingMerge`)、丸ごと保存(`_syncStorePw`)は管理者として一覧を読んだ後だけ。
+- **端末に残さない**: 前回のパスワードの自動入力(`last_login_pw`)はやめた(ブラウザのパスワード保存に任せる)。ログインの履歴(2026-11-05〜、複数の店を受け持つ人向け、ユーザー指示「Googleの検索履歴のように」「候補を押したらパスワードを入れて」): パスワード欄を押すと、**この端末で一度ログインした店**が下に一覧で出て、押すとそのままログインする(`renderLoginHistory`/`pickLoginHistory`、×で1件ずつ消せる)。localStorage `login_history`(新しい順12件)に店名・店舗ID・**店舗のパスワード**を残す(店舗のパスワードはHPの店のページのアドレスの末尾で人に見られてよい決まりのため。上の「端末に残さない」の例外)。担当者は残さず一覧にも出さない。管理者は、管理者でログインしたときに「この端末に覚えますか？」と聞き(1回断るとその端末では`admin_remember_declined`で聞かない)、OKのときだけ残して一覧に出す(2026-11-05 ユーザー依頼「管理者だけ何回も入力が必要」。自分専用の端末だけでOKにする)。履歴から選んでログインに失敗したら(パスワード変更など)、その候補を消して入力を頼む(`_loginFromHistory`)。押してもパスワードが入らない候補は分かりにくいので、過去の端末の記録から店を拾うことはしない(ユーザー選択。サーバーから店舗パスワードを取り寄せる案は、誰でも全店のパスワードを見られるようになるため不採用)。店舗の端末からはパスワード一覧・練習用パスワードを消す。発注データ(getOrders)はログイン後に通行証付きで読む(`_loadOrders`)。読み込みに失敗しても手元の発注データは消さない。
 
 ### 外部PC・Bot・clasp
 - **80000785 PC**(前任者PC):
@@ -391,7 +438,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
   - 遠隔での状態確認手段は無い(`selfcafe/pc-remote-ops`のrunnerは消えており、不要とオーナー判断で作り直さない。2026-10-06、7.4)。
 - **タスク登録スクリプト**: `scripts/register_*.ps1`と`run_*.cmd`は`C:\Users\80000785`とUserIdを決め打ちしている。別PCへ移すときは書き換えが必要。PythonはPATHでなくフルパスで指定する。
 - **Bot構成**:
-  - 「社内ポータル通知」: 発注・業務開始・休み申請。
+  - 「社内ポータル通知」: 発注・業務開始・休み申請。2026-11-04 社長依頼で塩川用Bot(selfcafe-automation の gas/gbp-photo-bot、Bot 13233186)に統合: `sendLineWorksNotification`はまず塩川用Bot(action `portalNotify`、`GBP_PHOTO_BOT_URL`/`GBP_PHOTO_BOT_API_KEY`)に送信を頼み、送れなかったとき(塩川用Botがそのグループにいない等)だけ今まで通り「社内ポータル通知」Botで送る(`_sendViaOwnerBot_`)。鍵の差し替えは不要。塩川用Botを各通知グループ(`LW_CHANNEL_ID*`)に入れれば、そのグループから順に塩川用Botに切り替わる。送り先のグループは塩川用Bot側で「通知専用」(名指しとボタンだけ反応)になる。全グループが切り替わったら「社内ポータル通知」Botを外してよい。
   - 在庫差異検知Bot「佐藤テスト」: 1:1の`userId`宛。Script Propertiesは`LW_*_STOCK`。この1:1トークへの返信で任意期間を再調査できる。
   - バグ報告Bot: 6章。
   - 会費ペイ承認Bot・GBP承認Botは、別GASプロジェクト`kaihipay-gbp-approval-bot`にある(4章)。

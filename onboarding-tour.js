@@ -76,7 +76,7 @@
   };
   // 練習を終える(ログアウト)。練習モードを外して開き直すと、いつものログイン画面に戻る
   window.onbExit = function () {
-    ['onboarding', 'onb_name', 'site_authed', 'site_authed_store', 'last_active'].forEach(k => sessionStorage.removeItem(k));
+    ['onboarding', 'onb_name', 'site_authed', 'site_authed_store', 'last_active', 'auth_t'].forEach(k => sessionStorage.removeItem(k));
     location.reload();
   };
 
@@ -566,7 +566,7 @@
         { text: `ここは <b>${esc(STORES[STORE] || '')}店</b> の練習用の画面です。<br>まずは画面の見方から始めましょう。<br>光っている所を押すと、次に進みます。` },
         { target: '#active-store-label', text: 'ここに、ログインしている<b>店の名前</b>が出ます。違う店の名前が出ていたら、ログインし直してください。' },
         { target: '#announce-widget-wrap', text: 'ここは<b>業務連絡</b>です。本部からのお知らせが届きます。毎日、出勤したら確認しましょう。' },
-        { target: '#announce-widget-wrap span[onclick="showAnnounceList()"]', wait: 'click', text: '「<b>一覧を見る</b>」を押してください。' },
+        { target: '#announce-widget-wrap span[onclick="showAnnounceList()"]', wait: 'click', text: '「<b>過去の業務連絡も見る</b>」を押してください。<br><span style="font-size:13px;color:#6b7280">まだ開いていないお知らせは太字で「未読」と付き、開くまでこの枠に出続けます。読んだものは細い字になります。前のお知らせは、ここから見られます。</span>' },
         { target: () => one('#announce-drill-wrap [onclick^="showAnnounceDetail"]'), wait: 'click', text: 'お知らせの一覧です。一番上のお知らせを押して、開いてみましょう。' },
         { target: '#announce-drill-wrap', text: 'お知らせの本文が読めます。' },
         { target: () => one('#announce-drill-wrap span[onclick="showAnnounceList()"]'), wait: 'click', text: '「<b>一覧に戻る</b>」を押してください。' },
@@ -612,7 +612,7 @@
     },
     {
       key: 'order', title: '発注依頼', desc: '商品を選んで依頼する／届いたら納品済み', minutes: 15,
-      available: () => getStoreRegion(STORE) === 'fc' ? 'FC店は使いません' : true,
+      available: () => true,
       prepare: async () => {
         goPartnerHome(); await sleep(200);
         switchPartnerTab('order'); switchOrderSubTab('request');
@@ -621,6 +621,8 @@
       steps: () => [
         { text: '発注依頼の練習です。<br>店で足りなくなりそうな商品を、本部に頼む方法を覚えましょう。<br><span style="font-size:13px;color:#6b7280">練習なので、本当に注文されることはありません。</span>' },
         { target: '#ptab-order', wait: 'click', text: '「<b>発注</b>」のタブを押してください。' },
+        { target: () => one('#partner-tab-order .note-box'),
+          text: '依頼の前に、上の注意書きを読んでおきましょう。<br>お店の機械（アペックス・トーヨーなど）と、頼むときのルールが書いてあります。<br>アペックスの店は、どれか1品を<b>1ケース以上</b>で頼みます（トーヨーの店は1ケース未満でも大丈夫です）。' },
         { target: () => T.prodInput(0), wait: 'click', text: '「<b>タップして選択</b>」を押すと、商品の一覧が開きます。' },
         { target: () => one('.prod-dropdown.open'), scroll: false, wait: () => T.prodChosen(0),
           text: '頼みたい商品を押して選んでください。<br>上の欄に「カップ」などと入れると、絞り込めます。' },
@@ -636,7 +638,9 @@
         { target: () => T.prodInput(1), wait: 'click', text: '2品目の「<b>タップして選択</b>」を押してください。' },
         { target: () => one('.prod-dropdown.open'), scroll: false, wait: () => T.prodChosen(1), text: '1品目とは別の商品を選んでください。' },
         { target: () => T.qtyPlus(1), wait: () => T.qtyVal(1) >= 1, text: '「<b>＋</b>」を押して、数を入れてください。' },
-        { target: () => one('#store-tbody .btn-request'), wait: () => !one('#store-tbody .btn-request'),
+        // 依頼すると次の依頼用の空の行がすぐ出る(2026-10-29〜)ので、「依頼する」ボタンが消えるのではなく、
+        // 商品を選んだ下書きが無くなった(=依頼した)ことで進む
+        { target: () => one('#store-tbody .btn-request'), wait: () => typeof storeRows !== 'undefined' && !storeRows.some(r => !r.locked && String(r.product || '').trim()),
           text: '内容を確かめたら「<b>依頼する →</b>」を押します。' },
         { target: '#ptab-order-history', wait: 'click', text: '送った依頼は「<b>依頼済み履歴</b>」で見られます。押してください。' },
         { target: '#order-history-panel', text: '本部が確認するまでは「<b>確認中</b>」と出ます。<br>間違えて送ったときは、確認中のうちなら「<b>取り下げ</b>」で取り消せます。' },
@@ -734,7 +738,7 @@
         { setup: prepareInventory, target: () => one('#inventory-table-wrap thead'), text: '商品ごとに、数えた数を入れる表です。見出しの「期末在庫」の列に数を入れます。' },
         { confirm: true, target: () => invCell('endStock'), wait: () => !!invCell('endStock')?.querySelector('input')?.value,
           text: '1品目の「<b>期末在庫</b>」に、数えた数を入れます。練習なので「<b>5</b>」と入れてください。' },
-        { optional: true, target: () => invFirstRow()?.querySelector('input[type=date]')?.closest('td'),
+        { optional: true, target: () => invFirstRow()?.querySelector('.inv-exp-date')?.closest('td'),
           text: '消費期限がある商品は、期限の日付と、その期限の個数も入れます。期限が近い物・切れた物は色が変わります。' },
         { target: () => invCell('disposedQty'),
           text: '期限切れなどで捨てた数は「<b>処分数量</b>」に入れます（無ければ空のままで大丈夫です）。' },

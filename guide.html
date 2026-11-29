@@ -388,6 +388,8 @@
       padding: 6px 14px;
       border-radius: 20px;
     }
+    a.scope-chip { text-decoration: none; transition: opacity .15s; }
+    a.scope-chip:hover { opacity: .85; }
 
     .site-footer {
       background: var(--text);
@@ -471,8 +473,19 @@
     #img-lightbox.open { display:flex; }
     #img-lightbox img { max-width:96vw; max-height:96vh; object-fit:contain; border-radius:6px; }
   </style>
+  <style>
+    /* ポータルへ戻るボタン(2026-10-29 梅田「ガイドを見た後に戻れない」)。長いページなので画面の左下に常に出す */
+    .back-to-portal {
+      position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 50;
+      background: var(--accent); color: #fff; text-decoration: none;
+      font-size: 15px; font-weight: 700; padding: 10px 16px; border-radius: 999px;
+      box-shadow: 0 2px 8px rgba(0,0,0,.25);
+    }
+    body { padding-bottom: 64px; }
+  </style>
 </head>
 <body>
+<a href="./" class="back-to-portal" id="back-to-portal">← ポータルに戻る</a>
 
 <header class="site-header">
   <div class="container">
@@ -488,13 +501,13 @@
     <p>このガイドでは、パートナーポータルを使って<strong>発注依頼の送信</strong>・<strong>忘れ物の登録</strong>・<strong>チェックシートの記入</strong>・<strong>月末の棚卸</strong>・<strong>バグ報告・修正依頼の投稿</strong>を行う手順を説明します。お客様への対応のしかたと、作業の手順動画もまとめています。</p>
     <p>スマートフォン（iPhone・Android）から操作できます。順番通りに進めれば、はじめての方でも迷わず使えます。</p>
     <div class="scope">
-      <span class="scope-chip">📦 発注依頼</span>
-      <span class="scope-chip">🔑 忘れ物</span>
-      <span class="scope-chip">📝 チェックシート</span>
-      <span class="scope-chip">📋 棚卸</span>
-      <span class="scope-chip">🐞 バグ報告</span>
-      <span class="scope-chip">🙋 お客様対応</span>
-      <span class="scope-chip">🎬 手順動画</span>
+      <a class="scope-chip" href="#order">📦 発注依頼</a>
+      <a class="scope-chip" href="#lostitem">🔑 忘れ物</a>
+      <a class="scope-chip" href="#checksheet">📝 チェックシート</a>
+      <a class="scope-chip" href="#inventory">📋 棚卸</a>
+      <a class="scope-chip" href="#bugreport">🐞 バグ報告</a>
+      <a class="scope-chip" href="#customer">🙋 お客様対応</a>
+      <a class="scope-chip" href="#videos">🎬 手順動画</a>
     </div>
   </div>
 
@@ -655,7 +668,8 @@
       <p class="notice-title">⚠ ログインできない場合</p>
       <ul>
         <li>パスワードは<b>半角</b>で入力してください（全角・日本語入力は不可）</li>
-        <li>前回ログインしたパスワードが自動入力される場合があります。違う場合は一度消して入力し直してください</li>
+        <li>パスワードを忘れたときは、セルフカフェのホームページでお店のページを開いてください。アドレスの最後の部分がパスワードです（例：https://selfcafe.jp/shop/aichi/chikusa/ なら <b>chikusa</b>）</li>
+        <li>スマホにパスワードを保存している場合、古いパスワードが入ることがあります。パスワードが変わったときは、一度消して新しいパスワードを入れ直してください</li>
         <li>解決しない場合は担当スタッフにお問い合わせください</li>
       </ul>
     </div>
@@ -884,6 +898,8 @@
       <ul>
         <li>「依頼済み履歴」で、届いた商品の<b>「納品済み」ボタン</b>を押してください。商品ごとに押せます</li>
         <li>発注日が入るまでは押せません（ボタンが薄い色のままです）</li>
+        <li>本部が数を直して発注したときは、数量の下に<b>「実際：〇〇」</b>と出ます。届いた数はこの「実際」の数と比べてください</li>
+        <li>届いた数が発注した数と違うときは、「納品済み」ではなく<b>「届いた数が違う」</b>を押して、届いた数を入れて送ってください。本部に知らせが届き、届いた数で納品済みになります</li>
         <li>「納品済み」にした数は、<b>棚卸の「当月納品」に自動で入ります</b>。押し忘れると棚卸の数が合わなくなるので、<b>棚卸の前に必ず押してください</b></li>
       </ul>
     </div>
@@ -1371,17 +1387,11 @@
       <h2>棚卸の手順（月末）<small>月末に店舗の在庫を数えて、「棚卸表」タブから提出します</small></h2>
     </div>
 
-    <div class="notice" style="margin-bottom:20px">
-      <p class="notice-title">ℹ 今は「準備中」です</p>
-      <ul>
-        <li>「棚卸表」タブには今「準備中」の札が付いています。<b>本部から案内があるまでは準備中</b>です。案内があったら、この手順で行ってください</li>
-      </ul>
-    </div>
 
     <div class="rule-box">
       <p class="rule-box-title">📋 棚卸のルール（必ずご確認ください）</p>
       <ul>
-        <li>棚卸は<b>月末</b>に行います。月末が難しいときは、<b>前日・前々日</b>でも大丈夫です（数え方は<a href="https://youtu.be/0GxNRUGI0Xw" target="_blank" rel="noopener" style="color:var(--accent); font-weight:700;">棚卸の手順動画</a>でも確認できます）</li>
+        <li>棚卸は<b>月末</b>に行います。月末が難しいときは、<b>前日・前々日</b>でも大丈夫です。間に合わなかったときは、<b>翌月5日まで</b>なら前の月の分として送れます（数え方は<a href="https://youtu.be/0GxNRUGI0Xw" target="_blank" rel="noopener" style="color:var(--accent); font-weight:700;">棚卸の手順動画</a>でも確認できます）</li>
         <li><b>その月のうちに提出</b>してください。送った日の月の分として記録されるため、月が変わると前の月の分は出せません</li>
         <li>数える単位は<b>袋・個・本など、1つずつの数</b>です。<b>ケースの数ではありません</b>。箱のまま残っている分は「1ケースの入り数 × 箱の数」で計算して足してください</li>
         <li>棚卸の前に、届いた商品の<b>「納品済み」ボタンを押しておいてください</b>（発注タブの「依頼済み履歴」）。押し忘れると数が合わなくなります</li>
@@ -1686,8 +1696,17 @@
         <li><a href="https://youtu.be/Selz72Y5eCY" target="_blank" rel="noopener">▶ ペーパーフィルター交換</a></li>
         <li><a href="https://youtu.be/BYksXijpccI" target="_blank" rel="noopener">▶ ゴミ捨て</a></li>
         <li><a href="https://youtu.be/0GxNRUGI0Xw" target="_blank" rel="noopener">▶ 棚卸</a></li>
-        <li><a href="https://docs.google.com/presentation/d/1BcdtE1spj7lem7R0wCD8fyZ2_UiKQU4_NIOwtcYYY9M/edit" target="_blank" rel="noopener">📄 オレンジ交換（資料）</a></li>
+        <li><a href="https://docs.google.com/presentation/d/1BcdtE1spj7lem7R0wCD8fyZ2_UiKQU4_NIOwtcYYY9M/edit" target="_blank" rel="noopener">📄 シロップ交換（資料）</a></li>
       </ul>
+      <div style="margin-top:14px;padding:12px 16px;border-radius:10px;background:var(--accent-light);font-size:15px;line-height:1.8">
+        <p style="font-weight:700;margin-bottom:4px">シロップ交換：残量が「0」と表示されているとき</p>
+        <ol style="padding-left:1.4em">
+          <li>「0」になっている数字の下の<b>矢印ボタン</b>を押す</li>
+          <li><b>「動作」</b>ボタンを押す（数字が自動で入力されます）</li>
+          <li><b>「完了」</b>ボタンを押す</li>
+        </ol>
+        <p>これで完了です。</p>
+      </div>
     </div>
   </section>
 
@@ -1706,7 +1725,7 @@
         <div class="step-num-col"><span class="step-num">1</span></div>
         <div class="step-body">
           <p class="step-action">業務連絡を確認する</p>
-          <p class="step-desc">ポータルを開くと、画面の上の方に<b>「業務連絡」</b>が出ます。本部からのお知らせ（作業のやり方の変更・お休みの案内など）です。新しいお知らせがあったら、作業の前に読んでください。前のお知らせは「一覧を見る」から見られます。</p>
+          <p class="step-desc">ポータルを開くと、画面の上の方に<b>「業務連絡」</b>が出ます。本部からのお知らせ（作業のやり方の変更・お休みの案内など）です。新しいお知らせがあったら、作業の前に読んでください。まだ開いていないお知らせは<b>太字</b>で「未読」と付き、開くまでここに出続けます。読んだお知らせは細い字になり、2週間以内の新しいもの2件までが出ます。それより前のお知らせは「過去の業務連絡も見る」から見られます。</p>
         </div>
       </article>
 
@@ -1867,6 +1886,18 @@ document.querySelectorAll('a[href^="#"]').forEach(function (a) {
     t.scrollIntoView({ block: 'start' });
     try { history.replaceState(null, '', a.getAttribute('href')); } catch (err) {}
   });
+});
+</script>
+<script>
+// ポータルから同じタブで開いたときは履歴を戻る(ログインしたまま元の画面へ)。
+// 新しいタブ(管理画面の「パートナー用」など)で開いたときはタブを閉じ、閉じられなければポータルを開く
+document.getElementById('back-to-portal').addEventListener('click', function (e) {
+  var fromPortal = false;
+  try { fromPortal = !!document.referrer && new URL(document.referrer).origin === location.origin; } catch (err) {}
+  e.preventDefault();
+  if (fromPortal && history.length > 1) { history.back(); return; }
+  window.close();
+  setTimeout(function () { location.href = './'; }, 300);
 });
 </script>
 </body>

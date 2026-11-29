@@ -86,6 +86,11 @@ const LOST_COLS = ['id','store_id','found_date','note','image_url','added_at'];
 // 店舗によってマシン台数が異なり(1台〜複数台)、カテゴリごとに台数分の写真が必要なため、
 // 固定列ではなくphotos_json列に{カテゴリキー:[url,...]}のJSONで可変枚数を保持する
 const SHEET_MACHINE_PHOTOS = 'machine_photos';
+// 集計表(ドリンクマシンのメーター。2026-10-18〜)。機械の表示は「金種(売価)ごとの累計杯数」なので、
+// 店舗はその日に読んだ累計をそのまま入れ、杯数・金額は前回の記録との差で出す(画面側 _meterDaily)。
+// 1行 = 店舗×日付×機械×ボタン(slot)。どの機械にどの売価のボタンがあるかは設定 meter_config。
+const SHEET_METER = 'meter_readings';
+const METER_COLS = ['store_id', 'date', 'machine', 'slot', 'price', 'count', 'saved_at', 'note'];
 const MACHINE_PHOTO_COLS = ['id','store_id','machine_index','uploaded_at','photos_json'];
 // 発注を「納品済み」にした際のログ。1回の操作で1行追加（append-onlyのログシート、
 // ordersのような全件削除→再送信はしない。自動削除もしない——消えては困る記録のため）
@@ -113,9 +118,18 @@ const INVENTORY_COLS = ['period_label','store_id','code','product','open_stock',
 // 2026-07-28、見出しを日本語表示に変更（inventory_log本体もこの前提で書き換えたため対象に含めた）
 const INVENTORY_HEADERS_JA = ['期間','店舗ID','商品コード','商品名','期首在庫','当月納品','期末在庫','消費量','処分数量','単価','期末在庫額','備考','更新日時','異常メモ','デイリーカウント','一致','店舗区分'];
 // 出勤打刻ログ。1回の打刻で1行追加（append-onlyのログシート、ordersのような全件削除→再送信はしない）
-const ATTENDANCE_COLS = ['id','store_id','name','clocked_at','lat','lng','within_range'];
+const ATTENDANCE_COLS = ['id','store_id','name','clocked_at','lat','lng','within_range','reported_start'];
+// reported_start(2026-10-28追加): 店から離れた打刻のとき本人が入れる「実際に業務を始めた時刻」(HH:mm)。
+// 既存シートには見出しが無いので、setAttendanceStartTime が初回に末尾へ見出しを足す。saveAttendance は先頭7列だけ書く
+// 店から300mより離れた打刻のLINE WORKS通知(【GPS要確認】)。2026-10-19、全店で業務開始をONにし店の位置を
+// 住所から入れ直したのに合わせて、11月中旬にまとめて見直すまで止めている(打刻自体は今まで通り記録され、
+// 管理画面「業務管理 › 業務開始履歴」の「店から離れた打刻だけ」で一覧できる)。再開はtrueに戻してデプロイ
+const ATTENDANCE_GPS_NOTIFY_ENABLED = false;
 // 基準座標からこの距離(m)以内なら出勤OKと判定する（全店舗共通の固定値、2026-07-15確定）
 const ATTENDANCE_THRESHOLD_M = 300;
+// 店ごとの例外(m)。赤塚: スタッフのスマホが「おおよその位置」(約1km単位)しか渡さず、店内でも1.1〜1.4km離れた
+// 場所として記録され毎回「要確認」になっていた。設定変更をお願いするのが難しいため、この店だけ範囲を広げる(2026-11-13 塩川さん指示)
+const ATTENDANCE_THRESHOLD_BY_STORE = { akatsuka: 2000 };
 // 休み申請ログ。1回の申請で1行追加（append-only、承認ステップなしで即時確定）
 const SHEET_ATTENDANCE_LEAVE = 'attendance_leave';
 const ATTENDANCE_LEAVE_COLS = ['id','store_id','name','leave_date','submitted_at'];
@@ -154,7 +168,7 @@ const ANNOUNCEMENT_COLS = ['id','title','body','publish_date','scope','status','
 // 参照)の方が優先される——このデフォルト自体は基本的に変わらないため、_areaForStore_を通さない
 // 単純な用途(通知グループ振り分け以外)ではこのまま直接参照してよい）
 const AREA_STORES = {
-  '東海': ['sasashima','chikusa','gokiso','tsurumai','kamisawa','nakamura_nisseki','midori_kofubutsu','sakurayama','akatsuka','shin_moriyama','tokoname','hamamatsu','sakae','rokubanchou','nonami','seto_iwayadou','nagakute','meieki_nishi','nadia_sakae','aratamabashi','sako','hotei','kamejima','nakamura_torii','taikodori','kouta','hibino','hoshigaoka','ikeshita','toyota','hara','fujigaoka','gifu_kitagata','narumiyamashita','kisomisaki'],
+  '東海': ['sasashima','chikusa','gokiso','tsurumai','kamisawa','nakamura_nisseki','midori_kofubutsu','sakurayama','akatsuka','shin_moriyama','tokoname','hamamatsu','sakae','rokubanchou','nonami','seto_iwayadou','nagakute','meieki_nishi','nadia_sakae','aratamabashi','sako','hotei','kamejima','nakamura_torii','taikodori','kouta','hibino','hoshigaoka','ikeshita','toyota','hara','fujigaoka','gifu_kitagata','narumiyamashita','kisomisaki','kariya'],
   '関西': ['tenma','higashiosaka','aikawa','minami_morimachi','abeno','tanimachi9','moriguchi','taishibashi','kyobashi_kita','shinsaibashi','kishi','umeda','kami_shinjyo','osaka_hirano','hikone','aeon_higashiosaka','gamo4','tenmabashi_kita','tsurumi_yokozutsumi'],
   '関東': ['inzai','otsuka','sugamo','umejima','shibuya','kamisato'],
   // 2026-08-24追加。関東ニッカ・FC・業務委託は、既存の東海/関西/関東とは別の新規カテゴリ
@@ -163,7 +177,7 @@ const AREA_STORES = {
   // 千歳烏山はメニュー表記が「ニッカ関東ニッカカフェデフォルト」のため関東ニッカへ、天満橋北(大阪)は
   // 関西へ、盛岡駅前・盛岡大通(岩手、地理的にはどのエリアにも属さない)はFCとして追加
   '関東ニッカ': ['chitose_karasuyama', 'waseda'],
-  'FC': ['shinjuku_fc', 'morioka_ekimae', 'morioka_odori', 'gamagori', 'kariya', 'tottori_ekimae'],
+  'FC': ['shinjuku_fc', 'morioka_ekimae', 'morioka_odori', 'gamagori', 'tottori_ekimae'],
   '業務委託': []
 };
 // フロントのREGIONS定数のid('tokai'/'kansai'/'kanto'/'kanto_self'/'fc'/'gyomu_itaku')→日本語ラベルの対応
@@ -372,20 +386,36 @@ const STORE_NAMES_CACHE_KEY = 'store_names_v1';
 let _cachedStoreNames = null;
 function _storeNames_() {
   if (_cachedStoreNames) return _cachedStoreNames;
+  _cachedStoreNames = Object.assign({}, _customStoreNames_(), _storeNamesJs_());
+  return _cachedStoreNames;
+}
+// 管理画面の「店舗の追加」で足した店（custom_stores）の名前。stores.js に無いので、
+// 以前は Bot への発注依頼の通知が「cs_…」の ID だけになっていた（2026-10-25 丸の内）
+function _customStoreNames_() {
+  const out = {};
+  try {
+    const row = getSettings().find(s => s.key === 'custom_stores');
+    Object.entries(row && row.value ? JSON.parse(row.value) : {}).forEach(([id, v]) => { if (v && v.name) out[id] = v.name; });
+  } catch (e) {}
+  return out;
+}
+// stores.js の店（60秒キャッシュ）
+function _storeNamesJs_() {
+  let names;
   const cache = CacheService.getScriptCache();
   const cached = cache.get(STORE_NAMES_CACHE_KEY);
-  if (cached) { try { _cachedStoreNames = JSON.parse(cached); return _cachedStoreNames; } catch (e) {} }
+  if (cached) { try { names = JSON.parse(cached); return names; } catch (e) {} }
   try {
     const text = UrlFetchApp.fetch(STORES_JS_URL, { muteHttpExceptions: true }).getContentText();
     // stores.jsは "const STORES = {...};" という単純なJS定義のみのファイル（信頼できる自リポジトリ）
     // なので、Functionコンストラクタでその場限りの関数スコープとして実行しSTORESだけを取り出す
-    _cachedStoreNames = new Function(text + '; return STORES;')();
-    try { cache.put(STORE_NAMES_CACHE_KEY, JSON.stringify(_cachedStoreNames), 60); } catch (e) {}
+    names = new Function(text + '; return STORES;')();
+    try { cache.put(STORE_NAMES_CACHE_KEY, JSON.stringify(names), 60); } catch (e) {}
   } catch (e) {
     console.error('stores.js取得に失敗、店舗名なしで通知します:', e.message);
-    _cachedStoreNames = {};
+    names = {};
   }
-  return _cachedStoreNames;
+  return names;
 }
 // LINE WORKS通知メッセージ用：店舗IDに、分かっていれば店舗名を添えた表示用文字列を返す
 // （未知のID・custom_stores等でstores.jsに無い店舗、または取得失敗時はIDのみ返す）
@@ -404,6 +434,252 @@ function _isFcStore_(storeId) {
 }
 
 // ----------------------------------------------------------------
+// ログインの確認（通行証、2026-10-17）
+// ----------------------------------------------------------------
+// 以前はパスワードの照合を端末側だけで行い、GASは送られてきたstoreIdをそのまま信じていた。
+// いまは authLogin がパスワードを照合して通行証(トークン)を返し、各リクエストの t(GETの引数/POSTの本文)を
+// _authCheck_ で確かめる。通行証の中身は {r:種類, s:使える店舗, m:担当者ID, n:名前, fp:パスワードの指紋, exp:期限}。
+// 種類: admin=管理者(全部) / store=店舗(その店舗だけ) / mgr=複数店舗の担当者(担当店舗だけ) / onb=練習モード(読むだけの数種類)。
+// パスワードを変えると指紋が合わなくなり、古い通行証は使えなくなる。担当店舗は毎回いまの設定から取り直す。
+// スクリプト(selfcafe-automation の PC スクリプト・GitHub Actions)は、Script Properties の PORTAL_SCRIPT_KEY と
+// 同じ文字列を scriptKey に付けて呼ぶ(管理者と同じ扱い)。LINE WORKS Bot の apiKey 付きの action は従来どおり各関数が確かめる。
+// 切り替えは2段階: Script Properties の AUTH_ENFORCE が '1' でない間は「確かめるが拒否しない」(違反は auth_log シートに記録)、
+// '1' にすると拒否し、設定の読み込み結果からパスワード類を外す。setAuthEnforce(管理者/スクリプト)で切り替えられる。
+const AUTH_TOKEN_MS = 12 * 60 * 60 * 1000;
+const SHEET_AUTH_LOG = 'auth_log';
+const AUTH_SECRET_SETTING_KEYS = ['store_passwords', 'admin_pin', 'onboarding_password'];
+// 認証なしで呼べるもの(Bot用のapiKey付きは各関数の中で鍵を確かめる)
+const AUTH_PUBLIC_ACTIONS = ['login', 'authStatus', 'getSettings', 'getStoreSettings',
+  'markAmazonOrdered', 'markAmazonDenied', 'previewOrderText', 'createOrderRequest', 'getProductAlternatives',
+  'importSteraDailyFromBot'];
+// 練習モードの通行証で呼べるもの(onboarding-sandbox.js が本物へ送るものと揃える)
+const AUTH_ONB_ACTIONS = ['getSteraStockEstimate', 'getSteraProductGroups', 'getOnboardingProgress', 'saveOnboardingProgress'];
+// 店舗の通行証で呼べるもの: 店舗IDが自分の範囲(店舗・担当店舗)に入っていること。店舗IDが空(=全店舗)は管理者だけ
+const AUTH_STORE_ACTIONS = [
+  'getLostItems', 'getChecksheetData', 'getSteraStockEstimate', 'getInventoryHistory', 'getLatestConsumptionByCode',
+  'getInventoryDeliveryAuto', 'getInventoryDeliveryManual', 'getInventoryTabData', 'getInventoryTransfers',
+  'getAttendance', 'getLeaveRequests', 'getAttendanceTabData', 'getDeliveryHistory', 'getMachinePhotoHistory',
+  'getBugReports', 'getAnnouncements', 'buildStoreInventorySheet', 'buildStockCheckMonthly', 'processMonthlyReorder',
+  'saveOrders', 'upsertOrders', 'saveChecksheetData', 'saveInventorySnapshot', 'recordInventoryDelivery',
+  'checkWaterStockMismatch', 'saveAttendance', 'setAttendanceStartTime', 'saveLeaveRequest', 'saveDeliveryHistory', 'clearDeliveryHistory', 'reportDeliveryMismatch',
+  'saveMachinePhotoSet', 'submitBugReport', 'addBugReportComment', 'saveLostItem',
+  'recordInventoryTransfer', 'cancelInventoryTransfer', 'sendInventoryTransfer', 'receiveInventoryTransfer', 'cancelSentInventoryTransfer', 'getIncomingTransfers', 'getMeterReadings', 'saveMeterReading', 'getMeterReportInfo',
+  'getPricePhotoStatus', 'savePricePhotos', 'setStoreMachineCount',
+  'getSteraStockCheck', 'saveSteraStockCount',
+];
+// 店舗の通行証なら店舗を問わず呼べるもの(IDで指す削除・画像保存など。getOrdersは自分の範囲の行だけ返す)
+const AUTH_ANY_ACTIONS = ['getOrders', 'getSteraProductGroups', 'getBugReportThread', 'saveOrderImage',
+  'deleteOrders', 'deleteLostItem', 'deleteLeaveRequest'];
+// これ以外の action はすべて管理者かスクリプトの鍵が要る(保守用・設定の書き込みなど)
+
+function _authProps_() { return PropertiesService.getScriptProperties(); }
+function _authEnforced_() { return _authProps_().getProperty('AUTH_ENFORCE') === '1'; }
+function _authSecret_() {
+  const props = _authProps_();
+  let s = props.getProperty('AUTH_SECRET');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); props.setProperty('AUTH_SECRET', s); }
+  return s;
+}
+function _b64url_(bytesOrStr) {
+  return Utilities.base64EncodeWebSafe(bytesOrStr).replace(/=+$/, '');
+}
+function _authSign_(str) {
+  return _b64url_(Utilities.computeHmacSha256Signature(str, _authSecret_()));
+}
+function _pwFingerprint_(pw) { return _authSign_('pw:' + pw).slice(0, 16); }
+// 照合に要る設定だけを小さく持つ(全設定は100KBを超えてキャッシュに載らず、毎回シートを読むことになるため)。
+// 設定の保存時に_invalidateSettingsCache_が版番号を変えるので、パスワード変更は次のリクエストから効く
+const AUTH_SETTING_KEYS_ = ['store_passwords', 'onboarding_password', 'multi_store_managers'];
+function _settingsMap_() {
+  const cache = CacheService.getScriptCache();
+  const ck = 'auth_settings_' + (cache.get(SETTINGS_VERSION_KEY) || '0');
+  const cached = cache.get(ck);
+  if (cached) { try { return JSON.parse(cached); } catch (e) {} }
+  const m = {};
+  getSettings().forEach(r => { if (AUTH_SETTING_KEYS_.indexOf(r.key) >= 0) m[r.key] = r.value; });
+  try { cache.put(ck, JSON.stringify(m), 300); } catch (e) {}
+  return m;
+}
+function _jsonOr_(v, def) {
+  try { const x = JSON.parse(v); return (x === null || x === undefined) ? def : x; } catch (e) { return def; }
+}
+// 練習用パスワードは端末がJSON.stringifyして保存している(例: "\"abc\"")ので、外してから比べる
+function _onbPassword_(m) {
+  let v = m.onboarding_password;
+  try { v = JSON.parse(v); } catch (e) {}
+  return String(v === undefined || v === null ? '' : v).trim();
+}
+function _managersFromSettings_(m) {
+  const list = _jsonOr_(m.multi_store_managers || '[]', []);
+  return Array.isArray(list) ? list.filter(x => x && x.id) : [];
+}
+
+// 失敗が続いたら少し止める(総当たり対策。誰の失敗かは区別できないので全体で数える)
+const AUTH_FAIL_LIMIT = 40, AUTH_FAIL_WINDOW_SEC = 600;
+function authLogin(password) {
+  const pw = String(password === undefined || password === null ? '' : password).trim();
+  if (!pw) return { error: 'パスワードを入力してください' };
+  const cache = CacheService.getScriptCache();
+  const fails = Number(cache.get('auth_fail_count') || 0);
+  if (fails >= AUTH_FAIL_LIMIT) return { error: 'ログインの失敗が続いたため、10分ほど待ってからお試しください' };
+  const m = _settingsMap_();
+  const pws = _jsonOr_(m.store_passwords || '{}', {});
+  let payload = null;
+  if (pws.__admin__ && pw === String(pws.__admin__)) {
+    payload = { r: 'admin', s: [], n: '管理者' };
+  } else {
+    const sid = Object.keys(pws).find(k => k !== '__admin__' && String(pws[k]) === pw);
+    if (sid) payload = { r: 'store', s: [_normalizeStoreId_(sid)], n: '' };
+  }
+  if (!payload) {
+    const mgr = _managersFromSettings_(m).find(x => x.password && String(x.password) === pw);
+    if (mgr) payload = { r: 'mgr', s: (mgr.stores || []).map(s => _normalizeStoreId_(String(s))), m: String(mgr.id), n: String(mgr.name || '') };
+  }
+  if (!payload && _onbPassword_(m) && pw === _onbPassword_(m)) payload = { r: 'onb', s: [], n: '' };
+  if (!payload) {
+    try { cache.put('auth_fail_count', String(fails + 1), AUTH_FAIL_WINDOW_SEC); } catch (e) {}
+    return { error: 'パスワードが違います' };
+  }
+  payload.fp = _pwFingerprint_(pw);
+  payload.exp = Date.now() + AUTH_TOKEN_MS;
+  const body = _b64url_(JSON.stringify(payload));
+  return { ok: true, role: payload.r, stores: payload.s, managerId: payload.m || '', name: payload.n, token: body + '.' + _authSign_(body), expiresAt: payload.exp };
+}
+
+// 通行証を確かめて中身を返す(だめならnull)。パスワードが変わっていればnull、担当店舗はいまの設定で上書き
+function _authVerify_(token) {
+  const t = String(token || '');
+  const dot = t.indexOf('.');
+  if (dot < 1) return null;
+  const body = t.slice(0, dot), sig = t.slice(dot + 1);
+  if (_authSign_(body) !== sig) return null;
+  let p;
+  try { p = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(body)).getDataAsString()); } catch (e) { return null; }
+  if (!p || !p.exp || p.exp < Date.now()) return null;
+  const m = _settingsMap_();
+  const pws = _jsonOr_(m.store_passwords || '{}', {});
+  let current = null;
+  if (p.r === 'admin') current = pws.__admin__;
+  else if (p.r === 'store') current = pws[p.s && p.s[0]];
+  else if (p.r === 'onb') current = _onbPassword_(m);
+  else if (p.r === 'mgr') {
+    const mgr = _managersFromSettings_(m).find(x => String(x.id) === String(p.m));
+    if (!mgr) return null;
+    current = mgr.password;
+    p.s = (mgr.stores || []).map(s => _normalizeStoreId_(String(s)));
+    p.n = String(mgr.name || '');
+  }
+  if (!current || _pwFingerprint_(String(current)) !== p.fp) return null;
+  return p;
+}
+function _authScriptKeyOk_(key) {
+  const k = _authProps_().getProperty('PORTAL_SCRIPT_KEY');
+  return !!(k && key && String(key) === k);
+}
+
+// action ごとの店舗IDの取り出し方(GETは e.parameter、POSTは本文)
+function _authStoreIdsFor_(action, p) {
+  if (action === 'getInventoryTransfers') return String(p.storeIds || '').split(',').map(s => _normalizeStoreId_(s.trim())).filter(Boolean);
+  if (action === 'recordInventoryTransfer') return [p.fromStore, p.toStore].map(s => _normalizeStoreId_(String(s || ''))).filter(Boolean);
+  if (action === 'saveLostItem') return p.item && p.item.store_id ? [_normalizeStoreId_(String(p.item.store_id))] : [];
+  return p.storeId ? [_normalizeStoreId_(String(p.storeId))] : [];
+}
+
+// 呼んでよいかを判定する。戻り値 {ok, auth(通行証の中身 or {r:'script'}), reason}
+function _authCheck_(action, p) {
+  // 公開の action でもスクリプトの鍵が付いていればスクリプトとして扱う(getSettings の単価・パスワード類を外さないため。
+  // 2026-11-18、鍵付きで読んだ all_products に単価が無く、そのまま保存して69品の単価を消しかけた)
+  if (AUTH_PUBLIC_ACTIONS.indexOf(action) >= 0) return { ok: true, auth: _authScriptKeyOk_(p.scriptKey) ? { r: 'script', s: [] } : (p.t ? _authVerify_(p.t) : null) };
+  if (_authScriptKeyOk_(p.scriptKey)) return { ok: true, auth: { r: 'script', s: [] } };
+  const a = p.t ? _authVerify_(p.t) : null;
+  if (!a) return { ok: false, reason: p.t ? '通行証が無効(期限切れ・パスワード変更)' : '通行証なし' };
+  if (a.r === 'admin') return { ok: true, auth: a };
+  if (a.r === 'onb') return AUTH_ONB_ACTIONS.indexOf(action) >= 0 ? { ok: true, auth: a } : { ok: false, auth: a, reason: '練習モードでは使えない' };
+  if (AUTH_ANY_ACTIONS.indexOf(action) >= 0) return { ok: true, auth: a };
+  if (AUTH_STORE_ACTIONS.indexOf(action) >= 0) {
+    if ((action === 'recordInventoryTransfer' || action === 'cancelInventoryTransfer') && (a.r !== 'mgr' || String(p.managerId) !== String(a.m))) {
+      return { ok: false, auth: a, reason: '担当者本人ではない' };
+    }
+    const ids = _authStoreIdsFor_(action, p);
+    if (action !== 'cancelInventoryTransfer') {
+      if (!ids.length) return { ok: false, auth: a, reason: '店舗の指定なし(全店舗は管理者だけ)' };
+      const out = ids.filter(id => (a.s || []).indexOf(id) < 0);
+      if (out.length) return { ok: false, auth: a, reason: '範囲外の店舗: ' + out.join(',') };
+    }
+    return { ok: true, auth: a };
+  }
+  return { ok: false, auth: a, reason: '管理者だけの操作' };
+}
+
+// 違反の記録(同じ action・理由は10分に1回だけ)。拒否する前の「記録だけ」の期間に、困る通信が残っていないか見るため
+function _authLog_(action, reason, p, auth) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const ck = 'authlog_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, action + '|' + reason)).slice(0, 16);
+    if (cache.get(ck)) return;
+    cache.put(ck, '1', 600);
+    const sheet = getSheet(SHEET_AUTH_LOG);
+    ensureHeaders(sheet, ['at', 'action', 'reason', 'role', 'store_ids', 'enforced']);
+    sheet.appendRow([new Date().toISOString(), action, reason, auth ? auth.r : '', _authStoreIdsFor_(action, p).join(','), _authEnforced_() ? 'yes' : 'no']);
+  } catch (e) { console.error('authLog failed: ' + e.message); }
+}
+
+// doGet/doPostの入口で呼ぶ。拒否するときだけ応答(オブジェクト)を返し、通してよければnull
+function _authGate_(action, p) {
+  const c = _authCheck_(action, p);
+  p.__auth = c.auth || null;
+  if (c.ok) return null;
+  _authLog_(action, c.reason, p, c.auth);
+  if (!_authEnforced_()) return null;
+  // authCode: token=通行証が無い・無効(端末はログイン画面へ) / forbidden=範囲外の操作(その操作だけ断る)
+  const tokenProblem = !c.auth || c.auth.r === undefined;
+  return tokenProblem
+    ? { error: 'ログインし直してください（' + c.reason + '）', authError: true, authCode: 'token' }
+    : { error: 'この操作はできません（' + c.reason + '）', authError: true, authCode: 'forbidden' };
+}
+
+// 店舗の端末に渡さない設定(パスワード類以外)。invoice_partners は旧請求書アプリの口座・住所で、
+// ポータルの画面はどこからも読まない(2026-10-18)。meter_report_info は売上報告サイト(布袋→名鉄)のログイン情報で、
+// その店の通行証で getMeterReportInfo を呼んだときだけ返す(2026-10-29)
+const AUTH_ADMIN_ONLY_SETTING_KEYS = ['invoice_partners', 'meter_report_info'];
+// 設定の読み込み結果からパスワード類・口座情報・商品の単価を外す(拒否を有効にした後、管理者・スクリプト以外)。
+// 単価(all_products の price)は本部の仕入値で、FC店に見せると卸値との差が分かってしまうため外す。
+// 棚卸の金額は saveInventorySnapshot が all_products の単価で計算し直すので、店舗の端末に単価は要らない
+function _sanitizeSettingsRows_(rows, auth) {
+  if (!_authEnforced_() || (auth && (auth.r === 'admin' || auth.r === 'script'))) return rows;
+  return rows.filter(r => AUTH_SECRET_SETTING_KEYS.indexOf(r.key) < 0 && AUTH_ADMIN_ONLY_SETTING_KEYS.indexOf(r.key) < 0).map(r => {
+    if (r.key === 'all_products') {
+      const list = _jsonOr_(r.value || '[]', []);
+      if (!Array.isArray(list)) return r;
+      return { key: r.key, value: JSON.stringify(list.map(p => { const q = Object.assign({}, p); delete q.price; return q; })) };
+    }
+    if (r.key !== 'multi_store_managers') return r;
+    const list = _jsonOr_(r.value || '[]', []);
+    return { key: r.key, value: JSON.stringify((Array.isArray(list) ? list : []).map(x => ({ id: x.id, name: x.name, stores: x.stores }))) };
+  });
+}
+// 管理画面のパスワード表示・編集用(管理者だけ)
+function getSecretSettings() {
+  const m = {};
+  getSettings().forEach(r => { m[r.key] = r.value; });
+  const out = {};
+  AUTH_SECRET_SETTING_KEYS.concat(['multi_store_managers']).forEach(k => { if (m[k] !== undefined) out[k] = m[k]; });
+  return out;
+}
+function setAuthEnforce(on) {
+  _authProps_().setProperty('AUTH_ENFORCE', (on === true || on === '1' || on === 'true') ? '1' : '0');
+  return { ok: true, enforced: _authEnforced_() };
+}
+function getAuthLog(limit) {
+  const sheet = getSheet(SHEET_AUTH_LOG);
+  if (sheet.getLastRow() <= 1) return { enforced: _authEnforced_(), rows: [] };
+  const n = Math.min(Number(limit) || 100, sheet.getLastRow() - 1);
+  const rows = sheet.getRange(sheet.getLastRow() - n + 1, 1, n, 6).getValues()
+    .map(r => ({ at: String(r[0]), action: r[1], reason: r[2], role: r[3], store_ids: r[4], enforced: r[5] })).reverse();
+  return { enforced: _authEnforced_(), scriptKeySet: !!_authProps_().getProperty('PORTAL_SCRIPT_KEY'), rows: rows };
+}
+
+// ----------------------------------------------------------------
 // エントリーポイント
 // ----------------------------------------------------------------
 
@@ -412,24 +688,44 @@ function doGet(e) {
     const a = e.parameter.action;
     // doPost側と同じ理由で、GET経由のstoreIdも旧ID→新IDへ正規化する(STORE_ID_ALIASES参照)
     if (e.parameter.storeId) e.parameter.storeId = _normalizeStoreId_(e.parameter.storeId);
+    // ログインの確認(_authGate_)。拒否するときはここで返す
+    const _denied = _authGate_(a, e.parameter);
+    if (_denied) return json(_denied);
+    const _auth = e.parameter.__auth;
     let result;
     if      (a === '_peekMainSheetTabByGid') result = _peekMainSheetTabByGid_(Number(e.parameter.gid), Number(e.parameter.rows) || 5);
     else if (a === '_listTriggers') result = _listTriggers_();
     else if (a === '_provisionDeliveryHistorySheet') result = _provisionDeliveryHistorySheet_();
     else if (a === '_debugSteraSalesHistory') result = _debugSteraSalesHistory_(e.parameter.storeId, e.parameter.product, e.parameter.days);
     else if (a === '_debugWaterStockMismatch') result = _debugWaterStockMismatch_(e.parameter.storeId, e.parameter.product);
-    else if (a === 'getOrders')         result = getOrders();
-    else if (a === 'getSettings')       result = getSettings();
-    else if (a === 'getStoreSettings')  result = getStoreSettings(e.parameter.storeId);
+    else if (a === 'getOrders')         result = _filterOrdersForAuth_(getOrders(), _auth);
+    else if (a === 'getSettings')       result = _sanitizeSettingsRows_(getSettings(), _auth);
+    else if (a === 'getStoreSettings')  result = _sanitizeSettingsRows_(getStoreSettings(e.parameter.storeId), _auth);
+    else if (a === 'getSecretSettings') result = getSecretSettings();
+    else if (a === 'getAuthLog')        result = getAuthLog(e.parameter.limit);
+    else if (a === 'setAuthEnforce')    result = setAuthEnforce(e.parameter.on);
     else if (a === 'getLostItems')      result = getLostItems(e.parameter.month, e.parameter.storeId);
     else if (a === 'getChecksheetData') result = getChecksheetData(e.parameter.storeId);
+    else if (a === 'getProductUsage')   result = getProductUsage(e.parameter.days);
+    else if (a === 'getProductLedgerInfo') result = getProductLedgerInfo();
+    else if (a === 'previewProductLedger') result = previewProductLedger();
+    else if (a === 'buildProductLedger') result = buildProductLedger();
+    else if (a === 'getPricePhotoStatus') result = getPricePhotoStatus(e.parameter.storeId);
+    else if (a === 'getPricePhotoList')   result = getPricePhotoList();
+    else if (a === 'getPricePhotoImages') result = getPricePhotoImages(e.parameter.id);
+    else if (a === 'rebuildPriceLedgerDiff') result = rebuildPriceLedgerDiff();
+    else if (a === 'getStoreMenu')        result = getStoreMenu(e.parameter.storeId);
+    else if (a === 'getStoreMenuList')    result = getStoreMenuList();
     else if (a === 'getSteraStockEstimate') result = getSteraStockEstimate(e.parameter.storeId);
     else if (a === 'getSteraProductGroups') result = getSteraProductGroups();
+    else if (a === 'getSteraStockCheck') result = getSteraStockCheck(e.parameter.storeId);
     else if (a === 'getInventoryHistory') result = getInventoryHistory(e.parameter.storeId, e.parameter.periodLabel);
     else if (a === 'getLatestConsumptionByCode') result = getLatestConsumptionByCode(e.parameter.storeId);
     else if (a === 'getInventoryDeliveryAuto') result = getInventoryDeliveryAuto(e.parameter.storeId, e.parameter.periodLabel);
     else if (a === 'getInventoryDeliveryManual') result = getInventoryDeliveryManual(e.parameter.storeId, e.parameter.periodLabel);
     else if (a === 'getInventoryTabData')       result = getInventoryTabData(e.parameter.storeId, e.parameter.periodLabel, e.parameter.prevPeriodLabel);
+    else if (a === 'getInventoryTransfers')     result = getInventoryTransfers(e.parameter.storeIds, e.parameter.periodLabel);
+    else if (a === 'getIncomingTransfers')      result = getIncomingTransfers(e.parameter.storeId);
     else if (a === 'geocodeStoreAddress')       result = geocodeStoreAddress(e.parameter.query);
     else if (a === 'migrateOrderColumns')       result = migrateOrderColumns();
     else if (a === 'migrateInventoryColumns')   result = migrateInventoryColumns();
@@ -445,9 +741,10 @@ function doGet(e) {
     else if (a === 'processMonthlyReorder')     result = processMonthlyReorder(e.parameter.storeId, e.parameter.periodLabel);
     else if (a === 'previewBranchReorder')      result = buildBranchReorder(e.parameter.branch, e.parameter.periodLabel, true);
     else if (a === 'buildAmazonList')           result = buildAmazonList(e.parameter.periodLabel);
-    else if (a === 'buildBranchReorder')        result = buildBranchReorder(e.parameter.branch, e.parameter.periodLabel, false);
+    else if (a === 'buildBranchReorder')        result = buildBranchReorder(e.parameter.branch, e.parameter.periodLabel, false, { force: e.parameter.force === '1' });
     else if (a === 'previewToyoReorder')        result = buildToyoReorder(e.parameter.store, e.parameter.periodLabel, true);
     else if (a === 'buildToyoReorder')          result = buildToyoReorder(e.parameter.store, e.parameter.periodLabel, false);
+    else if (a === 'getToyoMonthlyPlans')       result = getToyoMonthlyPlans(e.parameter.periodLabel);
     else if (a === 'authStatus')                result = authStatus();
     else if (a === 'debugOrderText')            result = debugOrderText(e.parameter.storeText || '', e.parameter.body || '');
     else if (a === 'buildAdhocApexOrder')       result = buildAdhocApexOrder(e.parameter.branch, e.parameter.items, e.parameter.dryRun === '1' || e.parameter.dryRun === 'true');
@@ -510,9 +807,19 @@ function doGet(e) {
     else if (a === 'getLeaveRequests')          result = getLeaveRequests(e.parameter.storeId);
     else if (a === 'getAttendanceTabData')      result = getAttendanceTabData(e.parameter.storeId);
     else if (a === 'getOnboardingProgress')     result = getOnboardingProgress(e.parameter.name);
+    else if (a === 'syncOnboardingTrackSheet')  result = syncOnboardingTrackSheet();
+    else if (a === 'setOnboardingTrackValues')  result = setOnboardingTrackValues(e.parameter.column, e.parameter.values);
+    else if (a === 'addOnboardingTrackStores')  result = addOnboardingTrackStores(e.parameter.rows);
+    else if (a === 'setOnboardingTrackSheet')   result = setOnboardingTrackSheet(e.parameter.id);
+    else if (a === 'deleteOnboardingProgress')  result = deleteOnboardingProgress(e.parameter.name);
+    else if (a === 'setOnboardingTrackOwners')  result = setOnboardingTrackOwners(e.parameter.owners);
     else if (a === 'getDeliveryHistory')        result = getDeliveryHistory(e.parameter.storeId, e.parameter.month);
     else if (a === 'getMachinePhotoStatus')     result = getMachinePhotoStatus();
     else if (a === 'getMachinePhotoHistory')    result = getMachinePhotoHistory(e.parameter.storeId);
+    else if (a === 'getMeterReadings')          result = getMeterReadings(e.parameter.storeId);
+    else if (a === 'getMeterReportInfo')        result = getMeterReportInfo(e.parameter.storeId);
+    else if (a === 'getOverdueDeliveries')      result = _overdueDeliveryRows_(e.parameter.asOf || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'))
+      .map(r => ({ store_id: r.store_id, product: r.product, qty: r.qty, order_date: _dateStr(r.order_date), delivery_date: _dateStr(r.delivery_date), due: r._due, notify_from: r._notifyFrom }));
     else if (a === 'migrateMachinePhotoColumns') result = migrateMachinePhotoColumns();
     else if (a === 'checkNewStoresFromMasterSheet') result = checkNewStoresFromMasterSheet();
     else if (a === 'setNewStoreCheckTrigger')   { setNewStoreCheckTrigger(); result = { ok: true }; }
@@ -523,7 +830,7 @@ function doGet(e) {
     return json(result);
   } catch(err) {
     try {
-      sendStockBotNotification_('【システムエラー】doGet action=' + (e.parameter && e.parameter.action || '不明') + '\n' + err.message);
+      sendSystemErrorToOwner_('【システムエラー】doGet action=' + (e.parameter && e.parameter.action || '不明') + '\n' + err.message);
     } catch (notifyErr) {
       console.error('システムエラー通知失敗:', notifyErr.message);
     }
@@ -532,6 +839,15 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  // ログインはシートを書かないので、ロックを待たずに答える
+  let _pre = null;
+  try { _pre = JSON.parse(e.postData.contents); } catch (_) {}
+  if (_pre && _pre.action === 'login') return json(authLogin(_pre.password));
+  // 業務委託契約書の電子締結は全体のロックを取らずに処理する(PDFづくりで他の店の保存を待たせない)
+  const _contractResult = _contractRoutePost_(_pre);
+  if (_contractResult) return json(_contractResult);
+  // 取扱商品の台帳を触る処理は店舗名(stores.js)を使う。ロック中に通信しないよう、先に読んでおく
+  if (_pre && (_pre.action === 'applyProductLedger' || _pre.key === 'store_product_cfg')) { try { _storeNames_(); } catch (_) {} }
   // パートナー請求書の action は全体のロックを取らずに処理する（PDF づくりで他の店の保存を待たせない）
   const invoiceResult = _invoiceRoutePost_(e);
   if (invoiceResult) return json(invoiceResult);
@@ -539,8 +855,17 @@ function doPost(e) {
   // ロック待ち時間を計測してログに残す（2026-08-12、doPostが同時に何件も来た時に
   // 「ロック待ちで詰まっている」のか「処理自体が遅い」のかを次回切り分けられるようにするため）
   const _lockWaitStart = Date.now();
-  lock.waitLock(30000);
+  // waitLockだと時間切れで例外になり、HTMLのエラーページが返って端末側では英語の
+  // JSON解析エラーとしか出なかった(2026-10-13、巣鴨駅南口の打刻失敗)。tryLockにして、
+  // 取れなければ日本語のエラーをJSONで返す
+  const _gotLock = lock.tryLock(30000);
   const _lockWaitMs = Date.now() - _lockWaitStart;
+  if (!_gotLock) {
+    let _b = {};
+    try { _b = JSON.parse(e.postData.contents) || {}; } catch (_) {}
+    console.warn('doPost ロック待ち時間切れ action=' + (_b.action || '(不明)') + ' storeId=' + (_b.storeId || '') + ' lockWaitMs=' + _lockWaitMs);
+    return json({ error: 'ただいま混み合っています。1分ほど待ってから、もう一度お試しください。', busy: true });
+  }
   let result;
   let actionForErrorNotify_ = null;
   let exceptionCaught_ = false;
@@ -553,37 +878,62 @@ function doPost(e) {
     if (b && b.storeId) b.storeId = _normalizeStoreId_(b.storeId);
     actionForErrorNotify_ = b && b.action;
     console.log('doPost action=' + (actionForErrorNotify_ || '(lineworks callback)') + ' storeId=' + (b.storeId || '') + ' lockWaitMs=' + _lockWaitMs);
-    if      (isLineWorksCallback_(b))           result = _routeLineWorksCallback_(b, e.parameter.bot);
+    const _isLwCallback = isLineWorksCallback_(b);
+    const _denied = _isLwCallback ? null : _authGate_(b.action, b);
+    if      (_denied)                           result = _denied;
+    else if (_isLwCallback)                     result = _routeLineWorksCallback_(b, e.parameter.bot);
     else if (b.action === 'saveOrders')         result = saveOrders(b.storeId, b.rows);
-    else if (b.action === 'upsertOrders')       result = upsertOrderRows(b.storeId, b.rows);
-    else if (b.action === 'deleteOrders')       result = deleteOrderRows(b.ids);
+    else if (b.action === 'upsertOrders')       result = upsertOrderRows(b.storeId, b.rows, b.__auth);
+    else if (b.action === 'deleteOrders')       result = deleteOrderRows(b.ids, b.__auth);
     else if (b.action === 'saveSetting')        result = saveSetting(b.key, b.value);
     else if (b.action === 'saveSettingMerge')   result = saveSettingMerge(b.key, b.value);
+    else if (b.action === 'applyProductLedger') result = applyProductLedger(b.sig);
+    else if (b.action === 'savePricePhotos')    result = savePricePhotos(b.storeId, b.machineIndex, b.images);
+    else if (b.action === 'setStoreMachineCount') result = setStoreMachineCount(b.storeId, b.count);
+    else if (b.action === 'setPricePhotoResult') result = setPricePhotoResult(b.id, b.status, b.reason, b.result);
+    else if (b.action === 'redispatchPricePhoto') result = redispatchPricePhoto(b.id);
+    else if (b.action === 'deletePricePhoto')   result = deletePricePhoto(b.id);
+    else if (b.action === 'saveStoreMenu')      result = saveStoreMenu(b.storeId, b.machineIndex, b.from, b.items, b.by);
+    else if (b.action === 'applyMenuIngredients') result = applyMenuIngredients(b.storeId, b.show, b.hide);
     else if (b.action === 'saveLostItem')       result = saveLostItem(b.item, b.imagesBase64, b.imageMime);
     else if (b.action === 'deleteLostItem')     result = deleteLostItem(b.id, b.imageUrl);
     else if (b.action === 'saveOrderImage')     result = saveOrderImage(b.imageBase64, b.imageMime, b.filename);
     else if (b.action === 'saveChecksheetData') result = saveChecksheetData(b.storeId, b.periodLabel, b.data);
     else if (b.action === 'saveInventorySnapshot') result = saveInventorySnapshot(b.storeId, b.periodLabel, b.rows, b.remarks);
     else if (b.action === 'recordInventoryDelivery') result = recordInventoryDelivery(b.storeId, b.periodLabel, b.product, b.qty);
+    else if (b.action === 'recordInventoryTransfer') result = recordInventoryTransfer(b.managerId, b.fromStore, b.toStore, b.product, b.qty, b.note);
+    else if (b.action === 'cancelInventoryTransfer') result = cancelInventoryTransfer(b.managerId, b.transferId);
+    else if (b.action === 'sendInventoryTransfer') result = sendInventoryTransfer(b.storeId, b.toStore, b.product, b.qty, b.note, b.sentBy);
+    else if (b.action === 'receiveInventoryTransfer') result = receiveInventoryTransfer(b.storeId, b.transferId, b.receivedBy);
+    else if (b.action === 'cancelSentInventoryTransfer') result = cancelSentInventoryTransfer(b.storeId, b.transferId);
     else if (b.action === 'importSteraOrdersCsv') result = importSteraOrdersCsv(b.csvText);
     else if (b.action === 'importSteraDailySales') result = importSteraDailySales(b.dateStr, b.csvText);
     else if (b.action === 'importSteraDailySalesBulk') result = importSteraDailySalesBulk(b.csvText);
+    else if (b.action === 'importSteraDailyFromBot') result = importSteraDailyFromBot(b.apiKey, b.csvText, b.minDate, b.dryRun);
     else if (b.action === 'updateSteraRealtimeToday') result = updateSteraRealtimeToday(b.dateStr, b.rows);
     else if (b.action === 'checkSteraRefunds') result = checkSteraRefunds(b.dateStr, b.refunds);
     else if (b.action === 'checkWaterStockMismatch') result = checkWaterStockMismatch(b.storeId, b.product);
+    else if (b.action === 'saveSteraStockCount') result = saveSteraStockCount(b.storeId, b.counts, (b.__auth && b.__auth.n) || '');
     else if (b.action === 'reportScriptFailure') result = reportScriptFailure(b.message, b.key);
     else if (b.action === 'reportScriptRecovery') result = reportScriptRecovery(b.message, b.key);
-    else if (b.action === 'saveAttendance')      result = saveAttendance(b.storeId, b.name, b.lat, b.lng);
+    else if (b.action === 'saveAttendance')      result = saveAttendance(b.storeId, b.name, b.lat, b.lng, b.noLocation);
+    else if (b.action === 'setAttendanceStartTime') result = setAttendanceStartTime(b.storeId, b.name, b.time);
     else if (b.action === 'saveLeaveRequest')    result = saveLeaveRequest(b.storeId, b.name, b.leaveDate);
     else if (b.action === 'saveOnboardingProgress') result = saveOnboardingProgress(b.name, b.storeId, b.chapter, b.chapterTitle, b.deviceId);
     else if (b.action === 'deleteLeaveRequest')  result = deleteLeaveRequest(b.id);
     else if (b.action === 'deleteAttendance')    result = deleteAttendance(b.id);
+    else if (b.action === 'addAttendanceRecord') result = addAttendanceRecord(b.storeId, b.name, b.clockedAt);
     else if (b.action === 'saveDeliveryHistory') result = saveDeliveryHistory(b.storeId, b.row);
+    else if (b.action === 'reportDeliveryMismatch') result = reportDeliveryMismatch(b.storeId, b);
     else if (b.action === 'clearDeliveryHistory') result = clearDeliveryHistory(b.storeId);
     else if (b.action === 'saveMachinePhotoSet') result = saveMachinePhotoSet(b.storeId, b.machineIndex, b.imagesByCategory, b.imageMime);
+    else if (b.action === 'saveMeterReading')   result = saveMeterReading(b.storeId, b.date, b.values, b.note);
+    else if (b.action === 'saveMeterReadingsBulk') result = saveMeterReadingsBulk(b.storeId, b.days);
     else if (b.action === 'submitBugReport')      result = submitBugReport(b.storeId, b.kind, b.content, b.posterType, b.posterName, b.imagesBase64, b.imageMime);
     else if (b.action === 'addBugReportComment')  result = addBugReportComment(b.issueId, b.posterType, b.posterName, b.storeId, b.text);
     else if (b.action === 'updateBugReportStatus') result = updateBugReportStatus(b.issueId, b.newStatus, b.adminName);
+    // 拒否を有効にする前(AUTH_ENFORCE≠1)でも、塩川さんへの通知を誰でも送れないよう、ここで鍵・管理者を確かめる
+    else if (b.action === 'notifyOwnerBugTriage') result = (b.__auth && (b.__auth.r === 'script' || b.__auth.r === 'admin')) ? notifyOwnerBugTriage(b.text) : { error: 'スクリプトの鍵が必要です' };
     else if (b.action === 'deleteBugReport')      result = deleteBugReport(b.issueId);
     else if (b.action === 'saveAnnouncement')   result = saveAnnouncement(b.id, b.title, b.body, b.publishDate, b.scope, b.status, b.adminName);
     else if (b.action === 'deleteAnnouncement') result = deleteAnnouncement(b.id);
@@ -592,7 +942,12 @@ function doPost(e) {
     else if (b.action === 'previewOrderText')   result = previewOrderText(b.apiKey, b.storeText, b.body);
     else if (b.action === 'createOrderRequest') result = createOrderRequest(b.apiKey, b.storeId, b.items);
     else if (b.action === 'getProductAlternatives') result = getProductAlternatives(b.apiKey, b.text);
+    else if (b.action === 'resendOrderNotify')  result = resendOrderNotify(b.storeId);   // 管理者・スクリプトだけ（2026-10-24）
+    else if (b.action === 'rebuildApexDraft')   result = rebuildApexDraft(b.storeId);    // 管理者・スクリプトだけ（2026-11-24）
     else if (b.action === 'registerApexOrder')  result = registerApexOrder(b.storeId, b.items, b.source, b.document);
+    else if (b.action === 'registerToyoMonthlyOrder') result = registerToyoMonthlyOrder(b.storeId, b.periodLabel, b.items, b.skips);
+    else if (b.action === 'notifyToyoMonthlyCart') result = sendToyoMonthlyToBot_(b.storeId, b.periodLabel, b.lines, b.cartUrl, true);
+    else if (b.action === 'setAuthEnforce')     result = setAuthEnforce(b.on);
     else result = { error: 'Unknown action: ' + b.action };
   } catch(err) {
     result = { error: err.message };
@@ -600,14 +955,14 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
-  // 実行時例外はここで既にresult.errorに入っている。開発者が気付けるよう佐藤テストBotへ
-  // 1:1で即時通知する（2026-08-09、忘れ物画像保存がDrive API未有効化で失敗した際に誰も
+  // 実行時例外はここで既にresult.errorに入っている。開発者が気付けるよう即時通知する
+  // (2026-10-19から送り先は塩川用Bot、sendSystemErrorToOwner_参照)。2026-08-09、忘れ物画像保存がDrive API未有効化で失敗した際に誰も
   // 気付けなかったことを受けて追加。ロック解放後に送るので保存処理自体の速度には影響しない）。
   // 「Unknown action」（クライアント側のtypo等、例外ではない通常のエラー応答）はノイズになる
   // だけなので対象外——exceptionCaught_で実際にcatchされた場合のみに絞る
   if (result && result.error && exceptionCaught_) {
     try {
-      sendStockBotNotification_('【システムエラー】doPost action=' + (actionForErrorNotify_ || '不明') + '\n' + result.error);
+      sendSystemErrorToOwner_('【システムエラー】doPost action=' + (actionForErrorNotify_ || '不明') + '\n' + result.error);
     } catch (notifyErr) {
       console.error('システムエラー通知失敗:', notifyErr.message);
     }
@@ -636,11 +991,20 @@ function _dispatchNotifies_(result) {
       else if (n.type === 'stockInquiryReply')     sendStockBotNotification_(n.message, n.userId);
       // 管理者向け(新規報告・追記)は登録済みの管理者全員へ送る(2026-09-25、管理者の複数人化に合わせて変更)
       else if (n.type === 'bugReportNew') {
-        _bugReportAdminUserIds_().forEach(uid => sendBugReportBotNotification_(n.message, uid));
+        // 2026-10-19: 佐藤さん(LW_USER_ID_BUGREPORT)には送らない。塩川さんが塩川用Botで受けて管理するため。
+        // 管理者の判定(_isBugReportAdmin_)からは外していないので、佐藤さんのLINE WORKSからの返信・ステータス変更は今まで通りできる
+        const _satoId = PropertiesService.getScriptProperties().getProperty('LW_USER_ID_BUGREPORT');
+        _bugReportAdminUserIds_().filter(uid => uid !== _satoId).forEach(uid => sendBugReportBotNotification_(n.message, uid));
         sendBugReportToOwnerBot_(n.message);
+        if (n.isNew && n.no) dispatchBugTriage_(n.no);
       }
       else if (n.type === 'bugReportLineWorksAck') sendBugReportBotNotification_(n.message, n.userId);
+      // 店の画面からの依頼は、続けて来る依頼とまとめて1通にする(2026-11-12、_queueOrderNotify_)。Bot からの登録・送り直しはすぐ送る
+      else if (n.type === 'amazonOrderNew' && n.batch) _queueOrderNotify_(n);
       else if (n.type === 'amazonOrderNew')        sendAmazonOrderToBot_(n.storeId, n.items, n.toyo);
+      else if (n.type === 'pricePhotoNew')         dispatchPricePhotoRead_(n.id);
+      // 発注ルールを満たさない依頼の自動差し戻し(2026-11-19)。文字だけ送れる窓口(バグ報告と同じ)で本部へ
+      else if (n.type === 'orderRuleRejected')     sendBugReportToOwnerBot_(n.message);
     } catch (e) {
       console.error('LINE WORKS通知エラー(ロック解放後):', e.message);
     }
@@ -657,8 +1021,26 @@ function json(data) {
 // ----------------------------------------------------------------
 
 function getSheet(name) {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const ss = _mainSs_();
   return ss.getSheetByName(name) || ss.insertSheet(name);
+}
+
+// 本体のスプレッドシートを開く。1回の実行の中では開いたものを使い回す。
+// 「サービスに接続できなくなりました」など Google 側の一時的な失敗は、1秒・2秒待って2回までやり直す
+// (2026-10-29 22:35 に getOnboardingProgress が1回だけこれで落ちた。前後の実行は正常)。
+// 「ドキュメントがありません」は失敗まで数分かかる長い障害なので、やり直さない(6分の上限を超えるため)
+let _cachedMainSs = null;
+function _mainSs_() {
+  if (_cachedMainSs) return _cachedMainSs;
+  for (let i = 0; ; i++) {
+    try {
+      _cachedMainSs = SpreadsheetApp.openById(SHEET_ID);
+      return _cachedMainSs;
+    } catch (e) {
+      if (i >= 2 || !/接続できなく|一時的|サーバー エラー|Service|timed out|try again/i.test(e.message)) throw e;
+      Utilities.sleep(1000 * (i + 1));
+    }
+  }
 }
 
 // DELIVERY_HISTORY_SHEET_IDが一度も設定されず、「納品済み」操作がdelivery_historyへの保存に
@@ -1000,7 +1382,7 @@ function migrateOrderColumns() {
 // （_dateStrは行ごとに呼ばれるため、毎回openByIdし直すと行数分だけ無駄な呼び出しが発生し遅くなる）
 let _cachedTz = null;
 function _sheetTz() {
-  if (!_cachedTz) _cachedTz = SpreadsheetApp.openById(SHEET_ID).getSpreadsheetTimeZone();
+  if (!_cachedTz) _cachedTz = _mainSs_().getSpreadsheetTimeZone();
   return _cachedTz;
 }
 
@@ -1030,6 +1412,12 @@ function sheetRows(sheet, cols) {
 // orders
 // ----------------------------------------------------------------
 
+// 店舗・担当者の通行証なら自分の範囲の行だけ返す(管理者・スクリプト・通行証なしの移行期間は全部)
+function _filterOrdersForAuth_(rows, auth) {
+  if (!auth || (auth.r !== 'store' && auth.r !== 'mgr')) return rows;
+  const s = auth.s || [];
+  return rows.filter(r => s.indexOf(String(r.store_id)) >= 0);
+}
 function getOrders() {
   return sheetRows(getSheet(SHEET_ORDERS), ORDER_COLS).map(r => ({
     id:            r.id,
@@ -1090,7 +1478,24 @@ function saveOrders(storeId, rows) {
     sheet.getRange(startRow, 1, newRows.length, ORDER_COLS.length).setValues(newRows);
   }
 
-  return _withAmazonOrderNotify_({ ok: true }, storeId, rows.filter(r => !wasNew[String(r.id)]));
+  return _withAmazonOrderNotify_({ ok: true }, storeId, rows.filter(r => !wasNew[String(r.id)]), { dedupe: true });
+}
+
+// シートの1行(getValuesの値)と、これから書く値が同じかどうか。シート側は数値・真偽値・
+// 日付(created_at等が日時として自動変換された場合)で返ってくるので、文字列にそろえて比べる。
+// 日付は時刻の一致で判定し、判定できない値は「違う」として書き直す(書き直しても害は無い)
+function _orderRowSame_(cur, next) {
+  if (!cur) return false;
+  for (let i = 0; i < next.length; i++) {
+    const a = cur[i], b = next[i];
+    if (a instanceof Date) {
+      const t = (b instanceof Date) ? b.getTime() : Date.parse(b);
+      if (isNaN(t) || t !== a.getTime()) return false;
+    } else if (String(a) !== String(b)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // saveOrdersの「その店舗の行を全削除してから書き込む」という2段階方式は、削除と
@@ -1098,36 +1503,72 @@ function saveOrders(storeId, rows) {
 // 割り込むと、本当は行があるのに0件に見えてしまう（実際にこの隙間が原因でデータが
 // 消える事故が発生した）。idで一致する行だけを個別に更新・追加し、他の行には一切
 // 触れないため、この種の空白状態が構造的に発生しない。
-function upsertOrderRows(storeId, rows) {
+function upsertOrderRows(storeId, rows, auth) {
   const sheet = getSheet(SHEET_ORDERS);
   ensureHeaders(sheet, ORDER_COLS);
   if (!rows || !rows.length) return { ok: true };
 
+  // 端末は保存のたびにその店舗の全行(数十行)を送ってくる。以前は1行ごとに書き込み1回＋
+  // 日付列の書式設定3回をしていたため、1回の保存で200回以上シートを触っていた。
+  // シートの応答が遅い時間帯にこれが6分の上限を超えてタイムアウトし、その間ロックを
+  // 握り続けて他店舗の打刻・保存が全部失敗した(2026-10-13 18:37、巣鴨駅南口)。
+  // いまの行を1回で読み、中身が変わった行だけを書き、書式設定もまとめて1回にする。
   const idIdx = ORDER_COLS.indexOf('id');
   const idToRowNum = {};
   const wasNew = {};
+  const current = {};
   if (sheet.getLastRow() > 1) {
-    const ids = sheet.getRange(2, idIdx + 1, sheet.getLastRow() - 1, 1).getValues();
-    const news = sheet.getRange(2, ORDER_COLS.indexOf('is_new') + 1, sheet.getLastRow() - 1, 1).getValues();
-    ids.forEach((r, i) => {
-      if (r[0] === '') return;
-      idToRowNum[String(r[0])] = i + 2;
-      if (news[i][0] === true || String(news[i][0]) === 'TRUE') wasNew[String(r[0])] = true;
+    const newIdx = ORDER_COLS.indexOf('is_new');
+    const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, ORDER_COLS.length).getValues();
+    data.forEach((r, i) => {
+      if (r[idIdx] === '') return;
+      idToRowNum[String(r[idIdx])] = i + 2;
+      current[String(r[idIdx])] = r;
+      if (r[newIdx] === true || String(r[newIdx]) === 'TRUE') wasNew[String(r[idIdx])] = true;
     });
   }
 
+  // アペックスの発注ルール(1回の発注で1品以上を1ケース以上)を満たさない店からの依頼は、書き込む前に差し戻す(2026-11-19)
+  // 取り扱いをやめた品(ロースト)の依頼も、書き込む前に差し戻す(2026-11-26)。先に確かめる(差し戻した行は下の1ケースの確かめに数えない)
+  const stopDenied = _rejectStoppedProductRequests_(storeId, rows, current, auth);
+  const caseDenied = _rejectNoCaseApexRequests_(storeId, rows, current, auth);
+  const ruleDenied = stopDenied.concat(caseDenied);
+  const ruleDeniedIds = ruleDenied.map(r => String(r.id));
+
   const dateCols = ['request_date', 'order_date', 'delivery_date'];
   const toAppend = [];
+  const changedRowNums = [];
+  const deniedIdx = ORDER_COLS.indexOf('denied');
+  const newlyDenied = [];   // 管理画面で否認した行（発注メールの下書きを片づける）
+  // 納品済みにした行を、古い状態のまま開いていた別の端末が保存し直して生き返らせない(2026-11-25、緑鴻仏目・北方)。
+  // 生き返った行はまた「届きましたか？」で聞かれ、押すたびに当月納品が足されていた。納品済みの履歴に同じidと品があれば追加しない
+  let deliveredKeys = null;
+  const isDelivered = r => {
+    if (!deliveredKeys) {
+      deliveredKeys = new Set();
+      try { _deliveryHistoryRowsCached_().forEach(h => { if (String(h.store_id) === String(storeId)) deliveredKeys.add(String(h.id) + '' + String(h.product)); }); } catch (e) {}
+    }
+    return deliveredKeys.has(String(r.id) + '' + String(r.product));
+  };
   rows.forEach(r => {
     const values = ORDER_COLS.map(c => (r[c] === undefined || r[c] === null) ? '' : r[c]);
     const rowNum = idToRowNum[String(r.id)];
     if (rowNum) {
+      if (_orderRowSame_(current[String(r.id)], values)) return;
+      const was = current[String(r.id)][deniedIdx];
+      if ((r.denied === true || String(r.denied) === 'TRUE') && !(was === true || String(was) === 'TRUE') && ruleDeniedIds.indexOf(String(r.id)) < 0) newlyDenied.push(String(r.id));
       sheet.getRange(rowNum, 1, 1, ORDER_COLS.length).setValues([values]);
-      dateCols.forEach(c => sheet.getRange(rowNum, ORDER_COLS.indexOf(c) + 1).setNumberFormat('@'));
+      changedRowNums.push(rowNum);
     } else {
+      if (isDelivered(r)) return;
       toAppend.push(values);
     }
   });
+  if (changedRowNums.length) {
+    const a1s = [];
+    changedRowNums.forEach(n => dateCols.forEach(c => a1s.push(sheet.getRange(n, ORDER_COLS.indexOf(c) + 1).getA1Notation())));
+    sheet.getRangeList(a1s).setNumberFormat('@');
+  }
 
   if (toAppend.length) {
     const startRow = sheet.getLastRow() + 1;
@@ -1138,24 +1579,157 @@ function upsertOrderRows(storeId, rows) {
     sheet.getRange(startRow, 1, toAppend.length, ORDER_COLS.length).setValues(toAppend);
   }
 
-  return _withAmazonOrderNotify_({ ok: true }, storeId, rows.filter(r => !wasNew[String(r.id)]));
+  const res = { ok: true };
+  if (newlyDenied.length) res.apexDraftNotes = _cleanupDeniedApexDrafts_(newlyDenied);   // 管理画面がお知らせに出す
+  const out = _withAmazonOrderNotify_(res, storeId, rows.filter(r => !wasNew[String(r.id)]), { dedupe: true });
+  if (ruleDenied.length) {
+    // 画面(新しい版)はこの印を見て、その場で「受け付けられませんでした」と出す。本部にも1通知らせる
+    out.ruleDenied = ruleDenied.map(r => ({ id: String(r.id), note: r.note }));
+    out.ruleDeniedMessage = [stopDenied.length ? ORDER_STOPPED_STORE_MSG : '', caseDenied.length ? APEX_NO_CASE_STORE_MSG : ''].filter(Boolean).join('\n\n');
+    const ns = [];
+    if (caseDenied.length) ns.push({ type: 'orderRuleRejected', message: _orderRuleRejectedText_(storeId, caseDenied) });
+    if (stopDenied.length) ns.push({ type: 'orderRuleRejected', message: _orderStoppedRejectedText_(storeId, stopDenied) });
+    out._notify = [].concat(out._notify || [], ns);
+  }
+  return out;
+}
+
+// アペックスの発注ルール: 1回の発注(店ごと)で、1品以上を1ケース以上にする。ほかの品は袋・本・個でよい。
+// 店の画面は依頼の前に止める(index.html の lockGroup)が、古い画面を開いたままの端末は止まらない
+// (2026-11-18 天満: ペーパーフィルター5個だけの依頼がそのまま届き、発注書の下書きまでできた)。
+// そこで保存のときにも確かめ、満たさない依頼は「否認＋理由」にして受け付けない。発注書・下書き・発注依頼の通知は作らない。
+// ・確かめるのは、この保存であらたに依頼になったアペックス(apex・cs3)の行。本部(管理者・スクリプト)の保存は対象外
+// ・この店のまだ発注していない依頼(今回の行も含む)に1ケース以上の品があれば、一緒に発注できるので通す(画面と同じ)
+// ・入り数(ケース)の登録が無い品(ペーパーフィルター・ダージリンなど)は、数がいくつでも「1ケース以上」に数えない
+// ・一度差し戻した行を、古い画面が「依頼中」のまま送り直しても、差し戻しのままにする
+const APEX_NO_CASE_MARK = '【自動で差し戻し】';
+const APEX_NO_CASE_STORE_MSG = 'アペックスの品は、1回の発注で1品以上を1ケース以上にする決まりです。ケースで頼む品（コーヒー豆・カップなど）を一緒に入れて、もう一度依頼してください。';
+function _apexRowReachesCase_(r, meta) {
+  const m = meta[r.product];
+  const n = Number(r.qty);
+  if (!m || !m.casePieces || !(n > 0)) return false;
+  const asCase = m.caseOnly || String(r.unit_mode || 'piece') === 'case';
+  return (asCase ? n * m.casePieces : n) >= m.casePieces;
+}
+function _rejectNoCaseApexRequests_(storeId, rows, current, auth) {
+  const out = [];
+  try {
+    if (auth && (auth.r === 'admin' || auth.r === 'script')) return out;
+    const isTrue = v => v === true || String(v).toUpperCase() === 'TRUE';
+    const meta = _productMeta_();
+    const isApex = r => !!(r && r.product && meta[r.product] && APEX_ORDER_VENDORS.indexOf(meta[r.product].vendor || '') >= 0);
+    const pending = r => isTrue(r.is_new) && isTrue(r.locked) && !isTrue(r.denied) && !_dateStr(r.order_date);
+    const curObj = id => { const c = current[String(id)]; if (!c) return null; const o = {}; ORDER_COLS.forEach((k, i) => { o[k] = c[i]; }); return o; };
+    // 差し戻した行の送り直し(古い画面)は、差し戻しのままにする。数・品を直して依頼し直したものは下で確かめ直す
+    const kept = {};
+    rows.forEach(r => {
+      const c = curObj(r.id);
+      if (!c || !isTrue(c.denied) || String(c.note || '').indexOf(APEX_NO_CASE_MARK) < 0 || !pending(r)) return;
+      if (String(r.product) === String(c.product) && Number(r.qty) === Number(c.qty) && String(r.unit_mode || '') === String(c.unit_mode || '')) {
+        r.denied = true; r.is_new = true; r.note = c.note; kept[String(r.id)] = true;
+      } else {
+        r.note = String(r.note || '').split('\n').filter(l => l.indexOf(APEX_NO_CASE_MARK) < 0).join('\n');
+      }
+    });
+    const fresh = rows.filter(r => isApex(r) && pending(r) && !kept[String(r.id)] && (() => {
+      const c = curObj(r.id);
+      return !c || !isTrue(c.is_new) || isTrue(c.denied);   // 新しい行・下書きだった行・差し戻しから直した行
+    })());
+    if (!fresh.length) return out;
+    const byId = {};
+    Object.keys(current).forEach(id => { const o = curObj(id); if (String(o.store_id) === String(storeId)) byId[id] = o; });
+    rows.forEach(r => { byId[String(r.id)] = r; });
+    const pool = Object.keys(byId).map(id => byId[id]).filter(r => isApex(r) && pending(r));
+    if (pool.some(r => _apexRowReachesCase_(r, meta))) return out;
+    fresh.forEach(r => {
+      const note = String(r.note || '').trim();
+      r.denied = true; r.is_new = true;
+      r.note = (note ? note + '\n' : '') + '【否認理由】' + APEX_NO_CASE_MARK + APEX_NO_CASE_STORE_MSG;
+      out.push(r);
+    });
+  } catch (e) { console.error('_rejectNoCaseApexRequests_ error: ' + e.message); }
+  return out;
+}
+// 取り扱いをやめた品（_isOrderStoppedProduct_。ロースト・アイス）の依頼は受け付けない(2026-11-26)。
+// 店の画面は候補に出さず、依頼の前にも止める(index.html の filterProd・lockGroup)が、古い画面を開いたままの端末は止まらない。
+// 終了を知らない店からローストの依頼が続いたため。本部(管理者・スクリプト)の保存は対象外
+const ORDER_STOPPED_STORE_MSG = 'ロースト（Wロースト）は取り扱いを終了したため、依頼できません。コーヒー豆は「ブレンド」で依頼してください。';
+function _rejectStoppedProductRequests_(storeId, rows, current, auth) {
+  const out = [];
+  try {
+    if (auth && (auth.r === 'admin' || auth.r === 'script')) return out;
+    const isTrue = v => v === true || String(v).toUpperCase() === 'TRUE';
+    const byName = {};
+    (_settingJson_('all_products', []) || []).forEach(p => { if (p && p.name) byName[p.name] = p; });
+    const pending = r => isTrue(r.is_new) && isTrue(r.locked) && !isTrue(r.denied) && !_dateStr(r.order_date);
+    const newIdx = ORDER_COLS.indexOf('is_new'), deniedIdx = ORDER_COLS.indexOf('denied');
+    rows.forEach(r => {
+      if (!r || !r.product || !pending(r) || !_isOrderStoppedProduct_(byName[r.product])) return;
+      const c = current[String(r.id)];
+      if (c && isTrue(c[newIdx]) && !isTrue(c[deniedIdx])) return;   // 前から依頼中の行（本部が見て決める）はそのまま
+      const note = String(r.note || '').split('\n').filter(l => l.indexOf(APEX_NO_CASE_MARK) < 0).join('\n').trim();
+      r.denied = true; r.is_new = true;
+      r.note = (note ? note + '\n' : '') + '【否認理由】' + APEX_NO_CASE_MARK + (r.product === 'ロースト' ? ORDER_STOPPED_STORE_MSG : 'この商品は取り扱いを終了したため、依頼できません。');
+      out.push(r);
+    });
+  } catch (e) { console.error('_rejectStoppedProductRequests_ error: ' + e.message); }
+  return out;
+}
+function _orderStoppedRejectedText_(storeId, rows) {
+  const meta = _productMeta_();
+  const name = (_storeNames_()[storeId] || storeId) + (_isFcStore_(storeId) ? '（FC）' : '');
+  return ['【発注依頼を自動で差し戻しました】' + name,
+    '（取り扱いを終了した品のため、受け付けていません。発注書・下書きは作っていません）', '']
+    .concat(rows.map(r => '・' + (r.label || r.product) + ' ' + _orderQtyText_(r, meta)))
+    .concat(['', '店の画面には「否認（理由つき）」で出ます。']).join('\n');
+}
+function _orderRuleRejectedText_(storeId, rows) {
+  const meta = _productMeta_();
+  const name = (_storeNames_()[storeId] || storeId) + (_isFcStore_(storeId) ? '（FC）' : '');
+  return ['【発注依頼を自動で差し戻しました】' + name,
+    '（アペックスの発注ルールを満たしていないため、受け付けていません。発注書・下書きは作っていません）', '']
+    .concat(rows.map(r => '・' + (r.label || r.product) + ' ' + _orderQtyText_(r, meta)))
+    .concat(['', '理由: アペックスの品がどれも1ケースに届いていません（1回の発注で1品以上を1ケース以上にする決まり）。',
+      '店の画面には「否認（理由つき）」で出ます。古い画面を開いたままの店には伝わらないことがあるので、急ぎのようなら店に声をかけてください。']).join('\n');
 }
 
 // 指定したidの行だけを個別に削除する。他の行（他店舗はもちろん、同じ店舗の
 // 他の行も）には一切触れない
-function deleteOrderRows(ids) {
+// auth: 店の画面(通行証 r='store')から呼ばれたときだけ渡す。店の画面からは、発注済み(発注日あり)でまだ納品済みにしていない行は
+// 消さない(2026-11-27)。店の画面は「手元に無い行」を消した行としてサーバーへ送るので、画面を開いている間に本部が登録した
+// 発注済みの行が巻き添えで消えていた(2026-11-26 谷町九丁目の9行。画面側も直したが、古い画面を開いたままの端末は直らない)。
+// 納品済みにした行は、先に納品の履歴(saveDeliveryHistory)に入るので消せる。本部(管理者・スクリプト)・GAS の中からの呼び出しは今までどおり
+function deleteOrderRows(ids, auth) {
   if (!ids || !ids.length) return { ok: true };
   const sheet = getSheet(SHEET_ORDERS);
   if (sheet.getLastRow() <= 1) return { ok: true };
   const idSet = new Set(ids.map(String));
   const data = sheet.getDataRange().getValues();
   const idIdx = ORDER_COLS.indexOf('id');
-  const toDelete = [];
+  const odIdx = ORDER_COLS.indexOf('order_date'), prIdx = ORDER_COLS.indexOf('product');
+  const guard = !!(auth && auth.r === 'store');
+  let delivered = null, historyOk = true;
+  const isProtected = row => {
+    if (!guard || !_dateStr(row[odIdx])) return false;
+    if (delivered === null && historyOk) {
+      try {
+        const set = new Set();
+        _deliveryHistoryRowsCached_().forEach(h => set.add(String(h.id) + '|' + String(h.product)));
+        delivered = set;
+      } catch (e) { historyOk = false; console.error('deleteOrderRows: 納品の履歴を読めません: ' + e.message); }
+    }
+    if (!historyOk) return false;   // 履歴を読めないときは、今までどおり消す(納品済みの行が残り続けないように)
+    return !delivered.has(String(row[idIdx]) + '|' + String(row[prIdx]));
+  };
+  const toDelete = [], kept = [];
   for (let i = 1; i < data.length; i++) {
-    if (idSet.has(String(data[i][idIdx]))) toDelete.push(i + 1);
+    if (!idSet.has(String(data[i][idIdx]))) continue;
+    if (isProtected(data[i])) { kept.push(String(data[i][idIdx])); continue; }
+    toDelete.push(i + 1);
   }
   toDelete.sort((a, b) => b - a).forEach(r => sheet.deleteRow(r));
-  return { ok: true };
+  if (kept.length) console.log('deleteOrderRows: 発注済みで未納品の行は消さなかった ' + kept.length + ' 行');
+  return kept.length ? { ok: true, kept: kept } : { ok: true };
 }
 
 // ----------------------------------------------------------------
@@ -1167,10 +1741,15 @@ function deleteOrderRows(ids) {
 // 負荷軽減のため追加。設定はsaveSetting経由の変更なら即キャッシュ破棄されるので、
 // 反映漏れは最大60秒のみ）
 const SETTINGS_CACHE_KEY = 'settings_rows_v1';
+// 1回の実行の中では読んだ設定を使い回す（2026-11-04）。設定は全部で100KBを超えていて CacheService に入らず、
+// _settingJson_・_productMeta_ などを呼ぶたびに設定シートを読み直していた（トーヨー月初発注の一覧が店×品で数十回読み、30秒以上かかった）。
+// 保存したときは _invalidateSettingsCache_ が消す
+let _settingsMemo = null;
 function getSettings() {
+  if (_settingsMemo) return _settingsMemo;
   const cache = CacheService.getScriptCache();
   const cached = cache.get(SETTINGS_CACHE_KEY);
-  if (cached) { try { return JSON.parse(cached); } catch (e) {} }
+  if (cached) { try { return (_settingsMemo = JSON.parse(cached)); } catch (e) {} }
   const sheet = getSheet(SHEET_SETTINGS);
   if (sheet.getLastRow() <= 1) return [];
   const data = sheet.getDataRange().getValues();
@@ -1178,7 +1757,7 @@ function getSettings() {
   const vcols = _settingValueCols_(data[0]);
   const rows = data.slice(1).map(r => ({ key: r[ki], value: vcols.map(c => r[c]).join('') }));
   try { cache.put(SETTINGS_CACHE_KEY, JSON.stringify(rows), 60); } catch (e) {}
-  return rows;
+  return (_settingsMemo = rows);
 }
 
 // ===== 長い設定値の分割保存（2026-10-10） =====
@@ -1220,6 +1799,7 @@ function _readSettingRow_(data, i) {
   return _settingValueCols_(data[0]).map(c => data[i][c]).join('');
 }
 function _invalidateSettingsCache_() {
+  _settingsMemo = null;
   try {
     const cache = CacheService.getScriptCache();
     cache.remove(SETTINGS_CACHE_KEY);
@@ -1261,9 +1841,13 @@ function saveSetting(key, value) {
   const ki = data[0].indexOf('key');
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][ki]) === String(key)) {
-      _logSettingHistory(key, _readSettingRow_(data, i));
+      const oldValue = _readSettingRow_(data, i);
+      if (key === 'all_products') value = _keepProductPrices_(oldValue, value);
+      _logSettingHistory(key, oldValue);
       _writeSettingValue_(sheet, i + 1, value);
       _invalidateSettingsCache_();
+      // 取扱商品を丸ごと保存したときも、変わったマスだけ台帳に書く(saveSettingMerge と同じ)
+      if (key === 'store_product_cfg') { try { _ledgerReflectPortalChange_(JSON.parse(oldValue || '{}'), JSON.parse(value || '{}')); } catch (e) { console.error('台帳への書き込みに失敗:', e.message); } }
       return { ok: true };
     }
   }
@@ -1274,12 +1858,33 @@ function saveSetting(key, value) {
   return { ok: true };
 }
 
+// 商品一覧を丸ごと保存するとき、送られてきた商品に単価(price)の項目そのものが無ければ、今の単価を残す。
+// 店舗の端末・鍵なしの読み込みには単価を渡さない(_sanitizeSettingsRows_)ので、その一覧をそのまま保存すると
+// 全商品の単価が消える(2026-10-21 17:11 に68品の単価が消え、10月末の棚卸の金額が0になった。11/3 に履歴から戻した)。
+// 単価を消したいときは price を空文字で送る(項目を残す)
+function _keepProductPrices_(oldValue, value) {
+  try {
+    const before = JSON.parse(oldValue || '[]'), after = JSON.parse(value || '[]');
+    if (!Array.isArray(before) || !Array.isArray(after)) return value;
+    const byCode = {}, byName = {};
+    before.forEach(p => { if (p && p.price !== undefined) { if (p.code) byCode[String(p.code)] = p.price; if (p.name) byName[p.name] = p.price; } });
+    let kept = 0;
+    after.forEach(p => {
+      if (!p || Object.prototype.hasOwnProperty.call(p, 'price')) return;
+      const v = p.code && byCode[String(p.code)] !== undefined ? byCode[String(p.code)] : byName[p.name];
+      if (v !== undefined) { p.price = v; kept++; }
+    });
+    if (kept) console.warn('all_products の保存で単価の無い商品が ' + kept + ' 件あったので、今の単価を残しました');
+    return kept ? JSON.stringify(after) : value;
+  } catch (e) { return value; }
+}
+
 // {店舗ID: 値, ...}形式の設定（store_product_cfg等）専用。saveSettingは端末側のlocalStorage
 // キャッシュ全体をそのまま上書き保存するため、そのキャッシュが古い/空だと他の全店舗ぶんの設定を
 // 消してしまう事故につながる(2026-08-29、store_product_cfgが60店舗→1店舗に消えた事故で発覚)。
 // この関数はシート側の最新値に対してpatchJsonの内容だけをマージしてから保存するので、
 // 呼び出し側が持つキャッシュが古くても他店舗のデータを巻き込まない
-function saveSettingMerge(key, patchJson) {
+function saveSettingMerge(key, patchJson, opts) {
   const sheet = getSheet(SHEET_SETTINGS);
   ensureHeaders(sheet, ['key', 'value']);
   const data = sheet.getDataRange().getValues();
@@ -1295,9 +1900,12 @@ function saveSettingMerge(key, patchJson) {
         return { error: 'current_value_unreadable' };
       }
       _logSettingHistory(key, oldValue);
+      const before = key === 'store_product_cfg' ? JSON.parse(JSON.stringify(obj)) : null;
       Object.assign(obj, patch);
       _writeSettingValue_(sheet, i + 1, JSON.stringify(obj));
       _invalidateSettingsCache_();
+      // 管理画面で取扱商品を直したら、変わったマスだけ取扱商品の台帳にも書く(台帳から反映したときは書かない)
+      if (before && !(opts && opts.skipLedger)) { try { _ledgerReflectPortalChange_(before, obj); } catch (e) { console.error('台帳への書き込みに失敗:', e.message); } }
       return { ok: true };
     }
   }
@@ -1326,7 +1934,10 @@ function getSettingHistory(key, limit) {
   const n = Number(limit) > 0 ? Number(limit) : 20;
   return data.slice(1)
     .filter(r => String(r[ki]) === String(key))
-    .map(r => ({ timestamp: _dateTimeStr(r[ti]), key: r[ki], old_value: r[vi] }))
+    // 長い値は_logSettingHistoryがold_valueの右の列(見出しなし)へ45,000文字ずつ分けて書いている。
+    // old_value列だけを返していたため、2026-10-10以降の長い設定(store_product_cfg等)の履歴が
+    // 途中で切れてJSONとして読めなかった。右の列までつないで返す
+    .map(r => ({ timestamp: _dateTimeStr(r[ti]), key: r[ki], old_value: r.slice(vi).map(v => (v === null || v === undefined) ? '' : String(v)).join('') }))
     .reverse()
     .slice(0, n);
 }
@@ -1519,7 +2130,8 @@ function submitBugReport(storeId, kind, content, posterType, posterName, imagesB
     ok: true, id, no,
     // (No.n)を含めるのは、管理者がLINE WORKSから返信する際に「n 返信本文」の形で
     // 報告番号を指定できるようにするため(2026-09-24追加、handleLineWorksBugReportAdminReply_参照)
-    _notify: { type: 'bugReportNew', message: '【新規' + kindLabel + '】(No.' + no + ')' + storeLabel + '\n' + content }
+    // isNew/no は自動調査(dispatchBugTriage_)を起動するため。追記(addBugReportComment)の通知には付けない
+    _notify: { type: 'bugReportNew', isNew: true, no, message: '【新規' + kindLabel + '】(No.' + no + ')' + storeLabel + '\n' + content }
   };
 }
 
@@ -1811,13 +2423,18 @@ function _invalidateAnnouncementsCache_() {
 }
 
 // storeId指定時はパートナー側:「公開」状態かつ対象範囲(全店舗、または_areaForStore_()が
-// 返す自店舗のエリア)に一致するものだけを返す。省略時は管理者側:下書き含む全件を返す
+// 返す自店舗のエリア、または店舗ID＝その店だけへの連絡)に一致するものだけを返す。省略時は管理者側:下書き含む全件を返す。
+// 店舗IDあての連絡は、店の画面を開いたときに未読なら画面いっぱいに出す(index.html の showStoreNotices、2026-11-10)
 function getAnnouncements(storeId) {
   let rows = _announcementsRowsCached_();
   if (storeId) {
     const area = _areaForStore_(storeId);
-    rows = rows.filter(r => r.status === 'published' &&
-      (!r.scope || r.scope === 'all' || String(r.scope).split(',').indexOf(area) >= 0));
+    rows = rows.filter(r => {
+      if (r.status !== 'published') return false;
+      if (!r.scope || r.scope === 'all') return true;
+      const scopes = String(r.scope).split(',');
+      return scopes.indexOf(area) >= 0 || scopes.indexOf(String(storeId)) >= 0;
+    });
   }
   return rows.sort((a, b) => String(b.publish_date || '').localeCompare(String(a.publish_date || '')));
 }
@@ -1935,6 +2552,18 @@ function _machinePhotoMachineCounts_() {
     return s ? JSON.parse(s.value || '{}') : {};
   } catch (e) { return {}; }
 }
+// 店舗が自分の店のドリンクマシンの台数を直す(2026-11-25。台数の違いを毎回バグ報告で本部に頼んでいたため)。
+// 自分の店の分だけを書き足す(saveSettingMerge)ので、ほかの店の台数は変わらない。範囲は1〜6台
+function setStoreMachineCount(storeId, count) {
+  const sid = _normalizeStoreId_(String(storeId || ''));
+  const n = parseInt(count, 10);
+  if (!sid) return { error: '店舗の指定がありません' };
+  if (!(n >= 1 && n <= 6)) return { error: '台数は1〜6台で選んでください' };
+  const patch = {}; patch[sid] = n;
+  const r = saveSettingMerge('machine_photo_machine_counts', JSON.stringify(patch));
+  if (r && r.error) return r;
+  return { ok: true, storeId: sid, count: n };
+}
 function _machinePhotoMachineCount_(storeId, counts) {
   const n = (counts || _machinePhotoMachineCounts_())[storeId];
   return (n && n >= 1) ? n : 3;
@@ -1995,6 +2624,65 @@ function getMachinePhotoStatus() {
 }
 
 // パートナー側「前回提出日」表示用：自店舗の過去アップロード履歴（マシンごとに新しい順で使う）
+// ===== 集計表(ドリンクマシンのメーター) =====
+// 店舗の全記録を日付順で返す(1年で 365日×ボタン数 行ほど。前月末の値が無いと月初の杯数が出せないので期間で絞らない)
+function getMeterReadings(storeId) {
+  return sheetRows(getSheet(SHEET_METER), METER_COLS)
+    .filter(r => String(r.store_id) === String(storeId))
+    .map(r => ({ date: _dateStr(r.date), machine: Number(r.machine), slot: Number(r.slot), price: Number(r.price),
+      count: (r.count === '' || r.count === null) ? null : Number(r.count), saved_at: r.saved_at ? String(r.saved_at) : '', note: r.note || '' }))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.machine - b.machine || a.slot - b.slot);
+}
+
+function _meterValidRows_(storeId, date, values, note, now) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) throw new Error('日付の形が違います: ' + date);
+  return (values || []).filter(v => v && v.count !== '' && v.count !== null && v.count !== undefined).map(v => {
+    const n = Number(v.count);
+    if (!isFinite(n) || n < 0) throw new Error('数字が読めません: ' + v.count);
+    return [String(storeId), String(date), Number(v.machine) || 0, Number(v.slot) || 0, Number(v.price) || 0, n, now, String(note || '')];
+  });
+}
+
+// 店舗×日付の記録を置き換える(同じ日を入れ直したときは最後の値)。空欄のボタンは記録しない
+function _meterReplaceDays_(storeId, days) {
+  const sheet = getSheet(SHEET_METER);
+  ensureHeaders(sheet, METER_COLS);
+  const now = new Date().toISOString();
+  const newRows = [];
+  days.forEach(d => _meterValidRows_(storeId, d.date, d.values, d.note, now).forEach(r => newRows.push(r)));
+  const dates = days.map(d => String(d.date));
+  if (sheet.getLastRow() > 1) {
+    const data = sheet.getDataRange().getValues();
+    const h = data[0].map(String), si = h.indexOf('store_id'), di = h.indexOf('date');
+    for (let i = data.length - 1; i >= 1; i--) {
+      if (String(data[i][si]) === String(storeId) && dates.indexOf(String(_dateStr(data[i][di]))) >= 0) sheet.deleteRow(i + 1);
+    }
+  }
+  if (newRows.length) {
+    const start = sheet.getLastRow() + 1;
+    sheet.getRange(start, METER_COLS.indexOf('date') + 1, newRows.length, 1).setNumberFormat('@');
+    sheet.getRange(start, 1, newRows.length, METER_COLS.length).setValues(newRows);
+  }
+  return { ok: true, rows: newRows.length };
+}
+
+// 売上報告サイトのログイン情報(設定 meter_report_info = {店舗ID: {text}}、管理者が集計表の「使う店の設定」で入れる)。
+// 設定の読み込み(getSettings 等)からは外してあり(AUTH_ADMIN_ONLY_SETTING_KEYS)、ここだけで返す。店舗は自店の分だけ(AUTH_STORE_ACTIONS)
+function getMeterReportInfo(storeId) {
+  const all = _settingJson_('meter_report_info', {}) || {};
+  return { ok: true, info: (storeId && all[storeId]) || null };
+}
+
+// 店舗の画面から1日分を保存する
+function saveMeterReading(storeId, date, values, note) {
+  return _meterReplaceDays_(storeId, [{ date, values, note }]);
+}
+
+// これまでのスプレッドシートの集計表から取り込む(管理者・スクリプトだけ。selfcafe-automation の scripts/portal_meter.py)
+function saveMeterReadingsBulk(storeId, days) {
+  return _meterReplaceDays_(storeId, days || []);
+}
+
 function getMachinePhotoHistory(storeId) {
   return _machinePhotosRowsCached_()
     .filter(r => String(r.store_id) === String(storeId))
@@ -2068,6 +2756,930 @@ function getChecksheetData(storeId) {
   let rows = _checksheetDataRowsCached_();
   if (storeId) rows = rows.filter(r => String(r.store_id) === String(storeId));
   return rows;
+}
+
+// 店舗ごとに「最近使っている品」と最後に使った日 {店舗ID: {商品名: 'yyyy-MM-dd'}}(管理者だけ。2026-10-26)。
+// チェックシートで補充数を入れた日・発注依頼の日(否認は除く)を見る。管理画面で商品を「表示しない」に
+// するとき、使っている品を消してしまわないよう確認を出すのに使う(10/10の一括反映で、ココア・抹茶ラテ・
+// ペーパーフィルター等を使っている店で表示しないにしてしまい、「○○が無い」のバグ報告が続いたため)
+function getProductUsage(days) {
+  const n = Number(days) > 0 ? Number(days) : 180;
+  const since = Utilities.formatDate(new Date(Date.now() - n * 86400000), _sheetTz(), 'yyyy-MM-dd');
+  const out = {};
+  const put = (sid, name, d) => {
+    if (!sid || !name || !d || d < since) return;
+    const s = out[sid] || (out[sid] = {});
+    if (!s[name] || s[name] < d) s[name] = d;
+  };
+  _checksheetDataRowsCached_().forEach(r => {
+    Object.keys(r.data || {}).forEach(d => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      const day = r.data[d] || {};
+      Object.keys(day).forEach(k => { if (k.indexOf('prod:') === 0 && Number(day[k]) > 0) put(String(r.store_id), k.slice(5), d); });
+    });
+  });
+  getOrders().forEach(o => { if (!o.denied) put(String(o.store_id), o.product, String(o.request_date || o.order_date || '').slice(0, 10)); });
+  return out;
+}
+
+// ===== 取扱商品の台帳(店舗×商品のスプレッドシート、2026-10-30〜) =====
+// 店舗ごとに扱う商品が増えていくため、人が見渡せて直せる表を別のスプレッドシートに持つ(ユーザー指示「A: 台帳が正」)。
+// ポータルが実際に使うのは今までどおり settings の store_product_cfg({店舗ID: [表示しない商品名…]})。
+// 台帳 → ポータル: 管理画面「商品・棚卸 › 取扱商品の台帳」で違いを確かめてから反映(applyProductLedger)。
+// ポータル → 台帳: 管理画面の「取扱商品」で直したら、変わったマスだけ台帳にも書く(_ledgerReflectPortalChange_)。
+//   変わっていないマスは触らないので、台帳で直して未反映のマスは消えない。
+// 店舗・商品が増えたら「ポータルの今の状態で台帳を作り直す」(buildProductLedger)。未反映の台帳の変更はそのとき消える。
+// 台帳のIDは Script Properties PRODUCT_LEDGER_SHEET_ID(初回の作成で自動で入る。公開リポジトリなのでコードに書かない)。
+// 人向けの説明は台帳の「使い方」タブと admin-guide.html、HANDOVER.md。
+const PRODUCT_LEDGER_NAME = '取扱商品の台帳（店舗×商品）';
+const PRODUCT_LEDGER_TAB = '取扱商品';
+const PRODUCT_LEDGER_LOG_TAB = '反映の記録';
+const PRODUCT_LEDGER_HELP_TAB = '使い方';
+// 1行目=エリア、2行目=店舗名、3行目=店舗ID(プログラムが店を見分ける列。消さない)、4行目から商品
+const PRODUCT_LEDGER_HEAD_ROWS = 3;
+// A=仕入先、B=商品名、C=メモ(自由記入。作り直しても商品名で引き継ぐ)、D列から店舗
+const PRODUCT_LEDGER_FIRST_STORE_COL = 4;
+// システム一式のフォルダ(HANDOVER.md 1-2 に載っているもの)。作った台帳をここへ移す
+const PRODUCT_LEDGER_FOLDER_ID = '1clucdJh7gXCgML8HoC2Ol5xrvLuXx-98';
+const PRODUCT_LEDGER_AREA_ORDER = ['東海', '関西', '関東', '関東ニッカ', 'FC', '業務委託'];
+
+function _productLedgerSs_() {
+  const id = PropertiesService.getScriptProperties().getProperty('PRODUCT_LEDGER_SHEET_ID');
+  if (!id) return null;
+  try { return SpreadsheetApp.openById(id); } catch (e) { return null; }
+}
+
+// 台帳に並べる店舗: エリア順(PRODUCT_LEDGER_AREA_ORDER)、エリア内は stores.js の順、管理画面で足した店はその後ろ
+function _ledgerStores_() {
+  const js = _storeNamesJs_();
+  const custom = _customStoreNames_();
+  const ids = _allStoreIds_();
+  const order = Object.keys(js).concat(Object.keys(custom).filter(id => !js[id]));
+  const list = order.filter(id => ids.indexOf(id) >= 0).map((id, i) => {
+    const area = _areaForStore_(id) || 'その他';
+    const ai = PRODUCT_LEDGER_AREA_ORDER.indexOf(area);
+    return { id: id, name: js[id] || custom[id] || id, area: area, sortKey: (ai < 0 ? 99 : ai) * 1000 + i };
+  });
+  return list.sort((a, b) => a.sortKey - b.sortKey);
+}
+
+// 台帳に並べる商品: 商品一覧(all_products)の順。仕入先は vendor_config の名前で出す
+function _ledgerProducts_() {
+  const vendors = {};
+  (_settingJson_('vendor_config', []) || []).forEach(v => { if (v && v.key) vendors[v.key] = v.label || v.key; });
+  const seen = {};
+  return (_settingJson_('all_products', []) || []).filter(p => p && p.name && !seen[p.name] && (seen[p.name] = true))
+    .map(p => ({ name: String(p.name), vendor: vendors[p.vendor] || p.vendor || '' }));
+}
+
+function getProductLedgerInfo() {
+  const ss = _productLedgerSs_();
+  return ss ? { ok: true, exists: true, url: ss.getUrl() } : { ok: true, exists: false };
+}
+
+// ポータルの今の取扱商品(store_product_cfg)から台帳を作る(無ければスプレッドシートごと作る)。
+// 台帳で直して未反映の分は消える(呼ぶ前に previewProductLedger で確かめる)
+function buildProductLedger() {
+  let ss = _productLedgerSs_();
+  let created = false;
+  if (!ss) {
+    ss = SpreadsheetApp.create(PRODUCT_LEDGER_NAME);
+    PropertiesService.getScriptProperties().setProperty('PRODUCT_LEDGER_SHEET_ID', ss.getId());
+    created = true;
+    try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(PRODUCT_LEDGER_FOLDER_ID)); } catch (e) { console.error('台帳をフォルダへ移せませんでした:', e.message); }
+  }
+  const stores = _ledgerStores_();
+  const products = _ledgerProducts_();
+  const cfg = _settingJson_('store_product_cfg', {}) || {};
+
+  let sh = ss.getSheetByName(PRODUCT_LEDGER_TAB);
+  const memo = {};
+  if (sh && sh.getLastRow() > PRODUCT_LEDGER_HEAD_ROWS) {
+    sh.getRange(PRODUCT_LEDGER_HEAD_ROWS + 1, 2, sh.getLastRow() - PRODUCT_LEDGER_HEAD_ROWS, 2).getValues()
+      .forEach(r => { if (r[0] && r[1] !== '') memo[String(r[0])] = r[1]; });
+  }
+  if (!sh) sh = ss.insertSheet(PRODUCT_LEDGER_TAB, 0);
+  sh.clear(); sh.clearConditionalFormatRules();
+  sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();
+  if (sh.getFrozenRows()) sh.setFrozenRows(0);
+  if (sh.getFrozenColumns()) sh.setFrozenColumns(0);
+
+  const nCols = PRODUCT_LEDGER_FIRST_STORE_COL - 1 + stores.length;
+  const nRows = PRODUCT_LEDGER_HEAD_ROWS + products.length;
+  if (sh.getMaxColumns() < nCols) sh.insertColumnsAfter(sh.getMaxColumns(), nCols - sh.getMaxColumns());
+  if (sh.getMaxRows() < nRows + 5) sh.insertRowsAfter(sh.getMaxRows(), nRows + 5 - sh.getMaxRows());
+
+  const head = [
+    ['', 'エリア →', ''].concat(stores.map(s => s.area)),
+    ['仕入先', '商品名', 'メモ'].concat(stores.map(s => s.name)),
+    ['', '（店舗ID・消さない）', ''].concat(stores.map(s => s.id)),
+  ];
+  const body = products.map(p => [p.vendor, p.name, memo[p.name] || ''].concat(stores.map(s => {
+    const ex = Array.isArray(cfg[s.id]) ? cfg[s.id] : [];
+    return ex.indexOf(p.name) < 0;
+  })));
+  sh.getRange(1, 1, nRows, nCols).setValues(head.concat(body));
+
+  const fc = PRODUCT_LEDGER_FIRST_STORE_COL;
+  if (products.length && stores.length) {
+    const grid = sh.getRange(PRODUCT_LEDGER_HEAD_ROWS + 1, fc, products.length, stores.length);
+    grid.insertCheckboxes().setHorizontalAlignment('center');
+    // 扱っていない(チェック無し)マスを灰色に
+    sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=' + grid.getCell(1, 1).getA1Notation() + '=FALSE')
+      .setBackground('#eeeeee').setRanges([grid]).build()]);
+  }
+  sh.getRange(1, 1, 1, nCols).setFontSize(9).setFontColor('#666666').setHorizontalAlignment('center');
+  sh.getRange(2, 1, 1, nCols).setFontWeight('bold').setBackground('#22703d').setFontColor('#ffffff')
+    .setWrap(true).setVerticalAlignment('middle').setHorizontalAlignment('center');
+  sh.getRange(3, 1, 1, nCols).setFontSize(8).setFontColor('#999999').setHorizontalAlignment('center');
+  sh.setRowHeight(2, 60);
+  sh.setColumnWidth(1, 120); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 140);
+  if (stores.length) sh.setColumnWidths(fc, stores.length, 62);
+  // 仕入先が変わる行に線を引いて区切る
+  for (let i = 1; i < products.length; i++) {
+    if (products[i].vendor !== products[i - 1].vendor) {
+      sh.getRange(PRODUCT_LEDGER_HEAD_ROWS + 1 + i, 1, 1, nCols).setBorder(true, null, null, null, null, null, '#22703d', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+    }
+  }
+  // エリアが変わる列に線
+  for (let j = 1; j < stores.length; j++) {
+    if (stores[j].area !== stores[j - 1].area) {
+      sh.getRange(1, fc + j, nRows, 1).setBorder(null, true, null, null, null, null, '#22703d', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+    }
+  }
+  sh.setFrozenRows(PRODUCT_LEDGER_HEAD_ROWS);
+  sh.setFrozenColumns(PRODUCT_LEDGER_FIRST_STORE_COL - 1);
+  sh.getRange(3, 1, 1, nCols).protect().setWarningOnly(true).setDescription('店舗IDの行です。ポータルが店を見分けるのに使うので消さないでください');
+
+  _ensureProductLedgerHelp_(ss);
+  _ensureProductLedgerLog_(ss).appendRow([new Date(), '（全店）', '', created ? '台帳を新しく作った' : 'ポータルの今の状態で作り直した', '']);
+  const def = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
+  if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
+  ss.setActiveSheet(sh);
+  return { ok: true, created: created, url: ss.getUrl(), stores: stores.length, products: products.length };
+}
+
+function _ensureProductLedgerLog_(ss) {
+  let sh = ss.getSheetByName(PRODUCT_LEDGER_LOG_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(PRODUCT_LEDGER_LOG_TAB);
+    sh.appendRow(['日時', '店舗', '商品', '変更', 'どこから']);
+    sh.getRange(1, 1, 1, 5).setFontWeight('bold').setBackground('#22703d').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 160); sh.setColumnWidth(3, 260); sh.setColumnWidth(4, 220);
+  }
+  return sh;
+}
+
+function _ensureProductLedgerHelp_(ss) {
+  let sh = ss.getSheetByName(PRODUCT_LEDGER_HELP_TAB);
+  if (!sh) sh = ss.insertSheet(PRODUCT_LEDGER_HELP_TAB);
+  sh.clear();
+  const lines = [
+    ['取扱商品の台帳　使い方'],
+    [''],
+    ['■ この表は何か'],
+    ['・どの店でどの商品を扱うかの一覧です。チェックが付いている商品が、その店のパートナー画面（発注・チェックシート・棚卸）に出ます。'],
+    ['・ポータルの「取扱商品」の設定は、この台帳を正として管理します。'],
+    [''],
+    ['■ 変えるとき（台帳 → ポータル）'],
+    ['1. 「取扱商品」タブで、店の列と商品の行が交わるマスのチェックを付ける／外す。'],
+    ['2. ポータルの管理画面「設定 › 商品・棚卸 › 取扱商品の台帳」を開き、「台帳とポータルの違いを見る」を押す。'],
+    ['3. 変わる内容（表示する／表示しない）を確かめて「ポータルに反映する」を押す。ここで初めてパートナー画面が変わります。'],
+    ['・最近その店で使われている商品（チェックシートの補充・発注依頼の記録）を表示しないにするときは、確認の表示が出ます。'],
+    ['・反映した内容は「反映の記録」タブに残ります。'],
+    [''],
+    ['■ 管理画面の「取扱商品」で直したとき（ポータル → 台帳）'],
+    ['・管理画面の「設定 › 店舗別設定 › 取扱商品」で直すと、変わったマスだけ自動でこの台帳にも書かれます。'],
+    [''],
+    ['■ 店舗や商品が増えた・減ったとき'],
+    ['・管理画面の「取扱商品の台帳」で「ポータルの今の状態で台帳を作り直す」を押すと、列（店舗）・行（商品）がそろいます。'],
+    ['・作り直すと、台帳で直してまだ反映していないチェックは消えます。先に反映してから作り直してください。'],
+    ['・メモ列（C列）は商品名で引き継がれます。'],
+    [''],
+    ['■ さわらないでほしい所'],
+    ['・3行目の店舗ID（ポータルが店を見分けるのに使います）。'],
+    ['・B列の商品名（ポータルの商品名と同じでないと、その行は反映されません）。商品名を変えるときはポータルの「商品一覧」で変えてから作り直します。'],
+    ['・行や列の並べ替え・挿入はしてもかまいません（店舗IDと商品名で見分けるため）。'],
+    [''],
+    ['■ 補足'],
+    ['・ここで決めるのは「画面に出す商品」だけです。発注の基準値・チェックシートの清掃項目・集計表の金種は、それぞれ管理画面で設定します。'],
+    ['・台帳が壊れたり分からなくなったら、「作り直す」でいつでもポータルの今の状態に戻せます（ポータル側の設定は変わりません）。'],
+  ];
+  sh.getRange(1, 1, lines.length, 1).setValues(lines).setWrap(true).setVerticalAlignment('top');
+  sh.setColumnWidth(1, 820);
+  sh.getRange(1, 1).setFontSize(14).setFontWeight('bold');
+  lines.forEach((l, i) => { if (/^■/.test(l[0])) sh.getRange(i + 1, 1).setFontWeight('bold').setFontColor('#22703d'); });
+  return sh;
+}
+
+// 台帳を読んで {storeIds, names, checked[商品][店舗]} を返す
+function _readProductLedger_(ss) {
+  const sh = ss.getSheetByName(PRODUCT_LEDGER_TAB);
+  if (!sh || sh.getLastRow() <= PRODUCT_LEDGER_HEAD_ROWS) return null;
+  const v = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+  const idRow = v[PRODUCT_LEDGER_HEAD_ROWS - 1];
+  const cols = [];
+  for (let c = PRODUCT_LEDGER_FIRST_STORE_COL - 1; c < idRow.length; c++) if (String(idRow[c]).trim()) cols.push({ c: c, id: String(idRow[c]).trim() });
+  const rows = [];
+  for (let r = PRODUCT_LEDGER_HEAD_ROWS; r < v.length; r++) {
+    const name = String(v[r][1] || '').trim();
+    if (name) rows.push({ name: name, cells: cols.map(x => v[r][x.c] === true || String(v[r][x.c]).toUpperCase() === 'TRUE') });
+  }
+  return { storeIds: cols.map(x => x.id), rows: rows };
+}
+
+// 台帳とポータルの違い。新しい「表示しない」リスト = 台帳に無い商品名は今の設定のまま + 台帳でチェックの無い商品
+function _productLedgerDiff_() {
+  const ss = _productLedgerSs_();
+  if (!ss) return { error: 'no_ledger' };
+  const led = _readProductLedger_(ss);
+  if (!led) return { error: 'ledger_empty' };
+  const cfg = _settingJson_('store_product_cfg', {}) || {};
+  const names = _storeNames_();
+  const allIds = _allStoreIds_();
+  const productNames = _ledgerProducts_().map(p => p.name);
+  const ledgerNames = led.rows.map(r => r.name);
+  const warnings = [];
+  const unknownProducts = ledgerNames.filter(n => productNames.indexOf(n) < 0);
+  if (unknownProducts.length) warnings.push('ポータルの商品一覧に無い商品名の行があります（反映しません）: ' + unknownProducts.join('、'));
+  const missingProducts = productNames.filter(n => ledgerNames.indexOf(n) < 0);
+  if (missingProducts.length) warnings.push('台帳に無い商品があります（今の設定のまま。「作り直す」で行が足されます）: ' + missingProducts.join('、'));
+  const unknownStores = led.storeIds.filter(id => allIds.indexOf(id) < 0);
+  if (unknownStores.length) warnings.push('ポータルに無い店舗IDの列があります（反映しません）: ' + unknownStores.join('、'));
+  const missingStores = allIds.filter(id => led.storeIds.indexOf(id) < 0);
+  if (missingStores.length) warnings.push('台帳に無い店舗があります（今の設定のまま。「作り直す」で列が足されます）: ' + missingStores.map(id => names[id] || id).join('、'));
+  const dup = led.storeIds.filter((id, i) => led.storeIds.indexOf(id) !== i);
+  if (dup.length) return { error: 'duplicate_store', detail: dup.join('、') };
+
+  const changes = [];
+  const patch = {};
+  led.storeIds.forEach((sid, j) => {
+    if (allIds.indexOf(sid) < 0) return;
+    const cur = Array.isArray(cfg[sid]) ? cfg[sid].map(String) : [];
+    const next = cur.filter(n => ledgerNames.indexOf(n) < 0 || unknownProducts.indexOf(n) >= 0);
+    led.rows.forEach(r => { if (unknownProducts.indexOf(r.name) < 0 && !r.cells[j] && next.indexOf(r.name) < 0) next.push(r.name); });
+    const show = cur.filter(n => next.indexOf(n) < 0);
+    const hide = next.filter(n => cur.indexOf(n) < 0);
+    if (show.length || hide.length) {
+      changes.push({ storeId: sid, storeName: names[sid] || sid, show: show, hide: hide });
+      patch[sid] = next;
+    }
+  });
+  return { ok: true, url: ss.getUrl(), changes: changes, patch: patch, warnings: warnings };
+}
+
+function previewProductLedger() {
+  const d = _productLedgerDiff_();
+  if (d.error) return d;
+  // 表示しないにする品のうち、その店で最近(180日)使われているもの
+  let usage = {};
+  try { usage = getProductUsage(180); } catch (e) {}
+  d.changes.forEach(c => { c.hideUsed = c.hide.filter(n => (usage[c.storeId] || {})[n]).map(n => ({ name: n, last: usage[c.storeId][n] })); });
+  d.sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(d.patch)));
+  delete d.patch;
+  return d;
+}
+
+// sig は previewProductLedger の値。見たあとで台帳かポータルが変わっていたら反映しない(見ていない変更を入れないため)
+function applyProductLedger(sig) {
+  const d = _productLedgerDiff_();
+  if (d.error) return d;
+  const now = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(d.patch)));
+  if (!sig || sig !== now) return { error: 'changed_since_preview' };
+  if (!d.changes.length) return { ok: true, changed: 0 };
+  const res = saveSettingMerge('store_product_cfg', JSON.stringify(d.patch), { skipLedger: true });
+  if (!res || !res.ok) return res || { error: 'save_failed' };
+  try {
+    const log = _ensureProductLedgerLog_(_productLedgerSs_());
+    const at = new Date();
+    const rows = [];
+    d.changes.forEach(c => {
+      c.show.forEach(n => rows.push([at, c.storeName, n, '表示する', '台帳から反映']));
+      c.hide.forEach(n => rows.push([at, c.storeName, n, '表示しない', '台帳から反映']));
+    });
+    if (rows.length) log.getRange(log.getLastRow() + 1, 1, rows.length, 5).setValues(rows);
+  } catch (e) { console.error('反映の記録を書けませんでした:', e.message); }
+  return { ok: true, changed: d.changes.length, cfg: _settingJson_('store_product_cfg', {}) };
+}
+
+// ===== ドリンクの料金の写真と料金台帳(2026-10-30〜) =====
+// 店ごと・機械ごとにドリンクの料金が違うと分かったため、現場にドリンクマシンの正面(ボタンと値段)を撮って送ってもらい、
+// Claude が読み取って本部用の「ドリンク料金の台帳」に書く(店舗・パートナーには台帳を見せない)。
+// 流れ: パートナー画面 savePricePhotos → price_photos シートに「読み取り中」で1行 → 通知(ロック解放後)で
+//   GitHub の repository_dispatch(price-photo)→ .github/workflows/price-photo-read.yml → scripts/read_price_photo.py が
+//   getPricePhotoImages で写真を受け取り Claude で読む → setPricePhotoResult で「読み取り済み」(台帳に書く)か
+//   「撮り直し」(理由をパートナー画面に出す)にする。
+// 撮った直後のぼけ・暗さ・小ささの判定は端末側(index.html の _checkPricePhotoQuality)。
+// お願いを店の画面に出すかは settings の price_photo_request({on:true})。管理画面「設定 › ドリンク料金」で切り替える。
+// 台帳のIDは Script Properties PRICE_LEDGER_SHEET_ID(最初の書き込みで自動で作る)。
+const SHEET_PRICE_PHOTOS = 'price_photos';
+const PRICE_PHOTO_COLS = ['id', 'store_id', 'machine_index', 'uploaded_at', 'photos_json', 'status', 'reason', 'read_at', 'result_json'];
+const PRICE_PHOTO_STATUS = { reading: '読み取り中', done: '読み取り済み', retake: '撮り直し', failed: '読み取り失敗' };
+const PRICE_LEDGER_NAME = 'ドリンクメニュー・料金の台帳（本部用）'; // 2026-11-17 店舗別メニューを足したので改名(_ensurePriceLedger_ が既存のファイル名も直す)
+const PRICE_LEDGER_TAB = '店舗別の料金';
+const PRICE_LEDGER_STD_TAB = '標準メニュー';
+const PRICE_LEDGER_DIFF_TAB = '標準と違う所';
+const PRICE_LEDGER_HELP_TAB = '使い方';
+const PRICE_LEDGER_COLS = ['エリア', '店舗', '店舗ID', '機械', '段', '左から', 'メニュー', '温冷', 'サイズ', '価格', '確かさ', '読み取り日', '写真'];
+
+// on=全店に出す。stores=[店舗ID…] はその店だけに出す(試し撮り用。全店に出す前に1店で確かめるため)
+function _pricePhotoRequestOn_(storeId) {
+  const v = _settingJson_('price_photo_request', {}) || {};
+  return !!v.on || (!!storeId && Array.isArray(v.stores) && v.stores.indexOf(String(storeId)) >= 0);
+}
+
+function _pricePhotoRows_() {
+  const sh = getSheet(SHEET_PRICE_PHOTOS);
+  ensureHeaders(sh, PRICE_PHOTO_COLS);
+  return sheetRows(sh, PRICE_PHOTO_COLS);
+}
+
+// 店×機械ごとの最新の1件
+// シートが日時の文字列を日付型にしてしまうので、読むときに文字列へ戻す
+function _ppTime_(v) { return v instanceof Date ? Utilities.formatDate(v, _sheetTz(), 'yyyy-MM-dd HH:mm:ss') : String(v || ''); }
+function _latestPricePhotos_(rows) {
+  const latest = {};
+  rows.forEach(r => {
+    const k = r.store_id + '|' + r.machine_index;
+    if (!latest[k] || _ppTime_(r.uploaded_at) > _ppTime_(latest[k].uploaded_at)) latest[k] = r;
+  });
+  return latest;
+}
+
+function _pricePhotoView_(r) {
+  let photos = [];
+  try { photos = JSON.parse(r.photos_json || '[]'); } catch (e) {}
+  return { id: r.id, storeId: String(r.store_id), machineIndex: Number(r.machine_index) || 0, uploadedAt: _ppTime_(r.uploaded_at),
+    status: r.status || '', reason: r.reason || '', readAt: _ppTime_(r.read_at), photos: photos };
+}
+
+// パートナー画面用: お願いを出すか・その店の機械ごとの最新の状態
+function getPricePhotoStatus(storeId) {
+  const sid = String(storeId || '');
+  const latest = _latestPricePhotos_(_pricePhotoRows_().filter(r => String(r.store_id) === sid));
+  const counts = _machinePhotoMachineCounts_();
+  return { ok: true, on: _pricePhotoRequestOn_(sid), configuredCount: counts[sid] >= 1 ? Number(counts[sid]) : null,
+    machines: Object.keys(latest).map(k => _pricePhotoView_(latest[k])).sort((a, b) => a.machineIndex - b.machineIndex) };
+}
+
+// 管理画面用: 全店の状態
+function getPricePhotoList() {
+  const latest = _latestPricePhotos_(_pricePhotoRows_());
+  const byStore = {};
+  Object.keys(latest).forEach(k => { const v = _pricePhotoView_(latest[k]); (byStore[v.storeId] = byStore[v.storeId] || []).push(v); });
+  const names = _storeNames_();
+  const counts = _machinePhotoMachineCounts_();
+  const stores = _allStoreIds_().map(id => ({ storeId: id, storeName: names[id] || id, area: _areaForStore_(id) || '',
+    configuredCount: counts[id] >= 1 ? Number(counts[id]) : null,
+    machines: (byStore[id] || []).sort((a, b) => a.machineIndex - b.machineIndex) }));
+  const led = _priceLedgerSs_();
+  return { ok: true, on: _pricePhotoRequestOn_(), ledgerUrl: led ? led.getUrl() : '', stores: stores };
+}
+
+// images: base64(JPEG)の配列(1台分、4枚まで)
+function savePricePhotos(storeId, machineIndex, images) {
+  const sid = String(storeId || '');
+  const list = (Array.isArray(images) ? images : []).filter(Boolean).slice(0, 4);
+  if (!sid) return { error: 'storeId がありません' };
+  if (!list.length) return { error: '写真がありません' };
+  const idx = Math.max(0, parseInt(machineIndex, 10) || 0);
+  const id = Utilities.getUuid();
+  const urls = list.map((b64, i) => saveImageToDrive(b64, 'image/jpeg', 'price_' + sid + '_' + idx + '_' + id + '_' + i));
+  const sh = getSheet(SHEET_PRICE_PHOTOS);
+  ensureHeaders(sh, PRICE_PHOTO_COLS);
+  const at = Utilities.formatDate(new Date(), _sheetTz(), 'yyyy-MM-dd HH:mm:ss');
+  sh.appendRow([id, sid, idx, at, JSON.stringify(urls), PRICE_PHOTO_STATUS.reading, '', '', '']);
+  return { ok: true, id: id, uploadedAt: at, _notify: { type: 'pricePhotoNew', id: id } };
+}
+
+function dispatchPricePhotoRead_(id) {
+  const token = PropertiesService.getScriptProperties().getProperty('GITHUB_DISPATCH_TOKEN');
+  if (!token) { console.warn('料金の写真の読み取り: GITHUB_DISPATCH_TOKEN が未設定のため起動しません'); return; }
+  const res = UrlFetchApp.fetch('https://api.github.com/repos/selfcafe/internal-web-system/dispatches', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
+    payload: JSON.stringify({ event_type: 'price-photo', client_payload: { id: String(id) } })
+  });
+  if (res.getResponseCode() !== 204) console.warn('料金の写真の読み取りの起動に失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+}
+
+// 管理画面の「もう一度読み取る」(読み取り中に戻して起動し直す)
+function redispatchPricePhoto(id) {
+  const hit = _findPricePhotoRow_(id);
+  if (!hit) return { error: 'not_found' };
+  hit.sheet.getRange(hit.row, PRICE_PHOTO_COLS.indexOf('status') + 1, 1, 2).setValues([[PRICE_PHOTO_STATUS.reading, '']]);
+  return { ok: true, _notify: { type: 'pricePhotoNew', id: String(id) } };
+}
+
+function _findPricePhotoRow_(id) {
+  const sh = getSheet(SHEET_PRICE_PHOTOS);
+  if (sh.getLastRow() <= 1) return null;
+  const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) return { sheet: sh, row: i + 2 };
+  return null;
+}
+
+// 読み取り用(スクリプトの鍵だけ): 写真の元の画像を base64 で返す(サムネイルではなく Drive の元ファイル)
+function getPricePhotoImages(id) {
+  const r = _pricePhotoRows_().find(x => String(x.id) === String(id));
+  if (!r) return { error: 'not_found' };
+  const v = _pricePhotoView_(r);
+  const images = v.photos.map(u => {
+    const m = String(u).match(/[?&]id=([^&]+)/);
+    if (!m) return null;
+    const blob = DriveApp.getFileById(m[1]).getBlob();
+    return { mime: blob.getContentType() || 'image/jpeg', data: Utilities.base64Encode(blob.getBytes()) };
+  }).filter(Boolean);
+  return { ok: true, id: v.id, storeId: v.storeId, storeName: _storeNames_()[v.storeId] || v.storeId, machineIndex: v.machineIndex, images: images };
+}
+
+// 読み取りの結果を書く(スクリプトの鍵・管理者)。status は PRICE_PHOTO_STATUS の値。
+// result: {buttons:[{unit,row,position,menu,temp,size,price,confidence}]}。読み取り済みなら料金台帳に書く
+function setPricePhotoResult(id, status, reason, resultJson) {
+  const ok = Object.keys(PRICE_PHOTO_STATUS).some(k => PRICE_PHOTO_STATUS[k] === status);
+  if (!ok) return { error: 'bad_status' };
+  const hit = _findPricePhotoRow_(id);
+  if (!hit) return { error: 'not_found' };
+  let result = null;
+  if (resultJson) { try { result = typeof resultJson === 'string' ? JSON.parse(resultJson) : resultJson; } catch (e) { return { error: 'bad_result' }; } }
+  const at = Utilities.formatDate(new Date(), _sheetTz(), 'yyyy-MM-dd HH:mm:ss');
+  const c = PRICE_PHOTO_COLS.indexOf('status') + 1;
+  hit.sheet.getRange(hit.row, c, 1, 4).setValues([[status, String(reason || '').slice(0, 300), at, result ? JSON.stringify(result) : '']]);
+  let ledger = null;
+  if (status === PRICE_PHOTO_STATUS.done && result) {
+    const r = _pricePhotoRows_().find(x => String(x.id) === String(id));
+    ledger = _writePriceLedger_(_pricePhotoView_(r), result.buttons || []);
+  }
+  return { ok: true, ledger: ledger };
+}
+
+function _priceLedgerSs_() {
+  const id = PropertiesService.getScriptProperties().getProperty('PRICE_LEDGER_SHEET_ID');
+  if (!id) return null;
+  try { return SpreadsheetApp.openById(id); } catch (e) { return null; }
+}
+
+function _ensurePriceLedger_() {
+  let ss = _priceLedgerSs_();
+  if (!ss) {
+    ss = SpreadsheetApp.create(PRICE_LEDGER_NAME);
+    PropertiesService.getScriptProperties().setProperty('PRICE_LEDGER_SHEET_ID', ss.getId());
+    try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(PRODUCT_LEDGER_FOLDER_ID)); } catch (e) { console.error('料金台帳をフォルダへ移せませんでした:', e.message); }
+  }
+  const head = (name, cols, widths) => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) {
+      sh = ss.insertSheet(name);
+      sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold').setBackground('#22703d').setFontColor('#ffffff');
+      sh.setFrozenRows(1);
+      (widths || []).forEach((w, i) => { if (w) sh.setColumnWidth(i + 1, w); });
+    }
+    return sh;
+  };
+  if (ss.getName() !== PRICE_LEDGER_NAME) ss.rename(PRICE_LEDGER_NAME);
+  head(PRICE_LEDGER_TAB, PRICE_LEDGER_COLS, [60, 140, 120, 50, 40, 50, 200, 50, 50, 60, 70, 140, 80]);
+  head(PRICE_LEDGER_STD_TAB, ['メニュー', '温冷', 'サイズ', '標準価格', 'メモ'], [200, 60, 60, 80, 240]);
+  head(PRICE_LEDGER_DIFF_TAB, ['店舗', '機械', 'メニュー', '温冷', 'サイズ', 'この店の価格', '標準価格', '差', '読み取り日'], [140, 50, 200, 50, 50, 90, 80, 60, 140]);
+  _ensurePriceLedgerHelp_(ss);
+  const def = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
+  if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
+  return ss;
+}
+
+function _ensurePriceLedgerHelp_(ss) {
+  const title = PRICE_LEDGER_NAME + '　使い方';
+  let sh = ss.getSheetByName(PRICE_LEDGER_HELP_TAB);
+  if (sh && String(sh.getRange(1, 1).getValue()) === title) return;
+  if (sh) ss.deleteSheet(sh);   // 説明を書き換えたとき(タイトルが変わったとき)は作り直す
+  sh = ss.insertSheet(PRICE_LEDGER_HELP_TAB);
+  const lines = [
+    [title], [''],
+    ['■ この台帳は何か'],
+    ['・店ごと・機械ごとのドリンクのメニューと料金（ボタンの値段）の台帳です。本部だけが使います（店舗・パートナーの画面には出ません）。'],
+    ['・「店舗別メニュー」タブがマスターです。ポータルの管理画面「設定 › 店舗別設定 › ドリンクメニュー」から直しても、このタブを直接直しても、同じデータが変わります。'],
+    ['・現場がポータルから送ったドリンクマシンの正面の写真は、Claude が自動で読み取って「店舗別の料金」タブに書きます。管理画面で「写真の読み取り結果を入れる」を押して確かめてから、メニューとして保存します。'],
+    [''],
+    ['■ 店舗別メニューの書き方'],
+    ['・1行が1つのボタンです。店舗IDと機械（1台目・2台目…）と「いつから」（2026-12-01 の形）が同じ行の集まりが、その日からのメニューです。'],
+    ['・メニューが変わるときは、行を書き換えずに、新しい「いつから」の行の集まりを足します（前のメニューは履歴として残ります）。その日になると自動で新しいメニューが「適用中」になります。'],
+    ['・全店まとめて変えるときは、このタブで行をコピーして「いつから」を変えると早いです。'],
+    [''],
+    ['■ メニューと原料'],
+    ['・メニュー名と、作るのに使う原料（ポータルの商品名）の対応表です。メニュー名は「、」区切りで別名を書けます（全角・半角、ひらがな・カタカナ、かっこ書きの違いは同じものとして扱います）。原料も「、」区切りです。'],
+    ['・機械の種類（アペックス・CS3・トーヨー）が違うと原料が違うので分けて書きます。空欄はどの機械でも同じ、の意味です。'],
+    ['・管理画面で、メニューに要る原料と取扱商品（チェックシート・発注に出す品）の過不足が出ます。チェックしてOKを押したものだけ取扱商品に反映します。'],
+    ['・メモが「推測」の行は最初に仮で入れたものです。確かめて、合っていればメモを消してください。原料が空の行は原料を入れてください（「原料なし」と書けば水などの扱いになります）。'],
+    [''],
+    ['■ タブ（料金）'],
+    ['・店舗別の料金: 読み取った結果。同じ店・同じ機械の写真がまた届くと、その機械の行は新しい結果に入れ替わります。「確かさ」が「要確認」の行は、写真で確かめてください（写真の列のリンクから開けます）。'],
+    ['・標準メニュー: 本部が決める標準の価格を手で入れます（メニュー・温冷・サイズ・標準価格）。メニュー名は「店舗別の料金」と同じ書き方にしてください。'],
+    ['・標準と違う所: 標準メニューと値段が違うボタンの一覧です。写真の読み取りのたび、または管理画面の「標準との違いを作り直す」で作り直します（手で直さない）。'],
+    [''],
+    ['■ 写真を集める・撮り直してもらう'],
+    ['・ポータルの管理画面「設定 › ドリンク料金 › 写真の提出状況」で、店の画面にお願いを出す／止めるを切り替えます。'],
+    ['・読み取れなかった写真は、自動で「撮り直し」になり、理由つきで店の画面にもう一度お願いが出ます。'],
+    ['・同じ画面で、店ごとの提出状況・写真・「もう一度読み取る」「撮り直しを頼む」が使えます。'],
+    [''],
+    ['■ 注意'],
+    ['・料金を変えたときは、店頭の機械の表示・ステラ（決済）の設定も変える必要があります。この台帳を変えても機械の値段は変わりません。'],
+    ['・読み取りには Claude の API を使います（写真1回ごとに少し利用料がかかります）。'],
+  ];
+  sh.getRange(1, 1, lines.length, 1).setValues(lines).setWrap(true).setVerticalAlignment('top');
+  sh.setColumnWidth(1, 820);
+  sh.getRange(1, 1).setFontSize(14).setFontWeight('bold');
+  lines.forEach((l, i) => { if (/^■/.test(l[0])) sh.getRange(i + 1, 1).setFontWeight('bold').setFontColor('#22703d'); });
+}
+
+// 店×機械の行を入れ替える
+function _writePriceLedger_(photo, buttons) {
+  const ss = _ensurePriceLedger_();
+  const sh = ss.getSheetByName(PRICE_LEDGER_TAB);
+  const names = _storeNames_();
+  const machineLabel = (photo.machineIndex + 1) + '台目';
+  const last = sh.getLastRow();
+  if (last > 1) {
+    const v = sh.getRange(2, 1, last - 1, PRICE_LEDGER_COLS.length).getValues();
+    const keep = v.filter(r => !(String(r[2]) === photo.storeId && String(r[3]).indexOf(machineLabel) === 0));
+    if (keep.length !== v.length) {
+      sh.getRange(2, 1, last - 1, PRICE_LEDGER_COLS.length).clearContent();
+      if (keep.length) sh.getRange(2, 1, keep.length, PRICE_LEDGER_COLS.length).setValues(keep);
+    }
+  }
+  const area = _areaForStore_(photo.storeId) || '';
+  const link = photo.photos[0] ? '=HYPERLINK("' + String(photo.photos[0]).replace(/sz=w\d+/, 'sz=w2000') + '","写真")' : '';
+  const rows = buttons.map(b => [area, names[photo.storeId] || photo.storeId, photo.storeId,
+    machineLabel + (b.unit ? '（' + b.unit + '）' : ''), b.row || '', b.position || '', b.menu || '', b.temp || '', b.size || '',
+    b.price == null ? '' : Number(b.price), b.confidence === 'low' ? '要確認' : '', photo.uploadedAt, link]);
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, PRICE_LEDGER_COLS.length).setValues(rows);
+  rebuildPriceLedgerDiff_(ss);
+  return { url: ss.getUrl(), rows: rows.length };
+}
+
+// 写真を1件消す(管理者・スクリプト。試しに送ったものなど)。その店×機械の写真がほかに無ければ、台帳の行も消す
+function deletePricePhoto(id) {
+  const hit = _findPricePhotoRow_(id);
+  if (!hit) return { error: 'not_found' };
+  const r = _pricePhotoRows_().find(x => String(x.id) === String(id));
+  hit.sheet.deleteRow(hit.row);
+  const rest = _pricePhotoRows_().some(x => String(x.store_id) === String(r.store_id) && Number(x.machine_index) === Number(r.machine_index));
+  const ss = _priceLedgerSs_();
+  if (!rest && ss) {
+    const sh = ss.getSheetByName(PRICE_LEDGER_TAB);
+    const label = (Number(r.machine_index) + 1) + '台目';
+    for (let i = sh.getLastRow(); i >= 2; i--) {
+      const v = sh.getRange(i, 3, 1, 2).getValues()[0];
+      if (String(v[0]) === String(r.store_id) && String(v[1]).indexOf(label) === 0) sh.deleteRow(i);
+    }
+    rebuildPriceLedgerDiff_(ss);
+  }
+  return { ok: true };
+}
+
+// 標準メニューと値段が違うボタンの一覧を作り直す
+function rebuildPriceLedgerDiff_(ssArg) {
+  const ss = ssArg || _priceLedgerSs_();
+  if (!ss) return { error: 'no_ledger' };
+  const std = {};
+  const stdSh = ss.getSheetByName(PRICE_LEDGER_STD_TAB);
+  if (stdSh && stdSh.getLastRow() > 1) {
+    stdSh.getRange(2, 1, stdSh.getLastRow() - 1, 4).getValues().forEach(r => {
+      if (r[0] !== '' && r[3] !== '') std[[String(r[0]).trim(), String(r[1]).trim(), String(r[2]).trim()].join('|')] = Number(r[3]);
+    });
+  }
+  const sh = ss.getSheetByName(PRICE_LEDGER_TAB);
+  const out = [];
+  if (sh && sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, PRICE_LEDGER_COLS.length).getValues().forEach(r => {
+      const k = [String(r[6]).trim(), String(r[7]).trim(), String(r[8]).trim()].join('|');
+      if (std[k] != null && r[9] !== '' && Number(r[9]) !== std[k]) out.push([r[1], r[3], r[6], r[7], r[8], Number(r[9]), std[k], Number(r[9]) - std[k], r[11]]);
+    });
+  }
+  const d = ss.getSheetByName(PRICE_LEDGER_DIFF_TAB);
+  if (d.getLastRow() > 1) d.getRange(2, 1, d.getLastRow() - 1, 9).clearContent();
+  if (out.length) d.getRange(2, 1, out.length, 9).setValues(out);
+  return { ok: true, url: ss.getUrl(), diffs: out.length, standards: Object.keys(std).length };
+}
+function rebuildPriceLedgerDiff() { return rebuildPriceLedgerDiff_(_ensurePriceLedger_()); }
+
+// ===== 店舗別のドリンクメニュー(2026-11-17〜) =====
+// 店×機械ごとのドリンクのメニュー(ボタン・値段)を「いつから」付きで持つ。マスターは料金台帳のスプレッドシートの
+// 「店舗別メニュー」タブ(管理画面「店舗別設定 › ドリンクメニュー」から直しても、シートを直接直しても同じデータ)。
+// 同じ店×機械×いつからの行の集まりが1つの版。今日までで一番新しい版が「適用中」、明日以降の版が「予定」。
+// 「メニューと原料」タブ(メニュー名→取扱商品名)で、メニューに要る原料と取扱商品(store_product_cfg)の過不足を出し、
+// 本部がOKしたものだけ取扱商品に反映する(applyMenuIngredients)。写真の読み取り結果(「店舗別の料金」タブ)は
+// 管理画面で下書きに取り込んでから確定する(自動ではメニューにしない)。
+const MENU_TAB = '店舗別メニュー';
+const MENU_COLS = ['エリア', '店舗', '店舗ID', '機械', 'いつから', '段', '左から', '分類', 'メニュー', '温冷', 'サイズ', '価格', 'メモ', '更新日時', '更新者'];
+const MENU_ING_TAB = 'メニューと原料';
+const MENU_ING_COLS = ['メニュー', '機械の種類', '原料', 'メモ'];
+// 機械の種類の書き方(メニューと原料タブ)。キーは machine_defs の vendor
+const MENU_VENDOR_LABELS = { apex: 'アペックス', cs3: 'CS3', toyo: 'トーヨー' };
+const MENU_DEFAULT_MACHINE_DEFS = [{ key: '100rs', vendor: 'apex' }, { key: 'cs3', vendor: 'cs3' }, { key: 'jcc', vendor: 'toyo' }];
+
+// 最初に作るときの「メニューと原料」。原料が空・メモが「推測」の行は本部が確かめて直す
+const MENU_ING_SEED = [
+  ['THE BLEND、ザ・ブレンド', 'アペックス', 'ブレンド', '推測。確かめてください'],
+  ['W-ROAST、Wロースト', 'アペックス', 'ロースト', '推測。確かめてください'],
+  ['ホッと珈琲', 'アペックス', '', '原料を入れてください'],
+  ['キリっと珈琲', 'アペックス', '', '原料を入れてください'],
+  ['カフェオレ', 'アペックス', 'ブレンド、クリーミー', '推測。確かめてください'],
+  ['ストレートティー', 'アペックス', '紅茶(粉末)', ''],
+  ['ミルクティー', 'アペックス', '紅茶(粉末)、クリーミー', '推測。確かめてください'],
+  ['レモンティー', 'アペックス', '紅茶(粉末)', 'レモンの原料があれば足してください'],
+  ['緑茶', 'アペックス', '緑茶', ''],
+  ['烏龍茶、ウーロン茶', 'アペックス', '烏龍茶', ''],
+  ['プレミアムココア、ココア', 'アペックス', 'プレミアムココア', ''],
+  ['抹茶ラテ', 'アペックス', '抹茶ラテ', ''],
+  ['いちごオレ、いちごオーレ', 'アペックス', 'いちごオーレ', ''],
+  ['レモネード', 'アペックス', 'レモネード', ''],
+  ['りんご、リンゴ', 'アペックス', 'リンゴ（粉末）', ''],
+  ['塩とライチ', 'アペックス', '塩とライチ', ''],
+  ['コカ・コーラ、コーラ', 'アペックス', 'コカ・コーラ', ''],
+  ['グレープ、まろやかブドウ', 'アペックス', 'まろやかブドウ', '推測。確かめてください'],
+  ['ソーダグレープ', 'アペックス', '', '原料を入れてください'],
+  ['水、白湯、水・白湯、炭酸水', '', '', '原料なし(このままでよい)'],
+  ['W-ROAST、Wロースト', 'CS3', '', '原料を入れてください'],
+  ['アッサム', 'CS3', 'アッサム', ''],
+  ['ダージリン', 'CS3', 'ダージリン', ''],
+  ['オリジナルブレンド、ミル挽き珈琲、アイスブレンド', 'トーヨー', '', '原料を入れてください(ブレンドA・Bのどちらか)'],
+  ['カフェオレ、カフェラテ、ミルクたっぷり珈琲', 'トーヨー', '', '原料を入れてください'],
+  ['紅茶', 'トーヨー', '㋣紅茶', ''],
+  ['緑茶', 'トーヨー', '㋣緑茶', ''],
+  ['抹茶ラテ', 'トーヨー', '㋣抹茶ラテ', ''],
+  ['ココア', 'トーヨー', '㋣特選ココア', ''],
+  ['なっちゃんオレンジ', 'トーヨー', '㋣なっちゃんオレンジBIB(2.5ガロン）', ''],
+];
+
+// メニュー名を比べるための形(全角半角・ひらがなカタカナ・空白・かっこ書きの違いを無視)
+function _menuKey_(s) {
+  // 「氷入り」はアイスのボタンに付く表示で、原料は同じなので無視する(2026-11-18、写真の読み取りで「THE BLEND 氷入り」など多数)
+  const t = String(s || '').normalize('NFKC').replace(/[(][^)]*[)]/g, '').replace(/氷入り/g, '').replace(/\s+/g, '').replace(/[‐−–—]/g, '-').toUpperCase();
+  return t.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+}
+function _menuDate_(v, tz) {
+  if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+  const m = String(v || '').trim().replace(/\//g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : '';
+}
+function _menuMachineIndex_(label) { const m = String(label || '').match(/(\d+)/); return m ? Math.max(0, Number(m[1]) - 1) : 0; }
+function _menuToday_() { return Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'); }
+
+function _ensureMenuTabs_(ss) {
+  let sh = ss.getSheetByName(MENU_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(MENU_TAB, 0);
+    sh.getRange(1, 1, 1, MENU_COLS.length).setValues([MENU_COLS]).setFontWeight('bold').setBackground('#22703d').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+    [60, 140, 120, 60, 90, 40, 50, 70, 180, 70, 50, 60, 160, 130, 90].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+    sh.getRange(2, MENU_COLS.indexOf('いつから') + 1, sh.getMaxRows() - 1, 1).setNumberFormat('@');
+  }
+  let ing = ss.getSheetByName(MENU_ING_TAB);
+  if (!ing) {
+    ing = ss.insertSheet(MENU_ING_TAB, 1);
+    ing.getRange(1, 1, 1, MENU_ING_COLS.length).setValues([MENU_ING_COLS]).setFontWeight('bold').setBackground('#22703d').setFontColor('#ffffff');
+    ing.setFrozenRows(1);
+    [260, 90, 320, 300].forEach((w, i) => ing.setColumnWidth(i + 1, w));
+    ing.getRange(2, 1, MENU_ING_SEED.length, MENU_ING_COLS.length).setValues(MENU_ING_SEED);
+    const rule = SpreadsheetApp.newDataValidation().requireValueInList(['アペックス', 'CS3', 'トーヨー'], true).setAllowInvalid(true).build();
+    ing.getRange(2, 2, ing.getMaxRows() - 1, 1).setDataValidation(rule);
+  }
+  return { menu: sh, ing: ing };
+}
+
+function _menuRows_(ss) {
+  const sh = ss.getSheetByName(MENU_TAB);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  const tz = ss.getSpreadsheetTimeZone();
+  const v = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+  const h = v[0].map(x => String(x).trim());
+  const c = n => h.indexOf(n);
+  return v.slice(1).map((r, i) => ({
+    _row: i + 2, storeId: _normalizeStoreId_(String(r[c('店舗ID')] || '').trim()), machineIndex: _menuMachineIndex_(r[c('機械')]),
+    from: _menuDate_(r[c('いつから')], tz), row: r[c('段')], position: r[c('左から')], category: String(r[c('分類')] || ''),
+    menu: String(r[c('メニュー')] || '').trim(), temp: String(r[c('温冷')] || ''), size: String(r[c('サイズ')] || ''),
+    price: r[c('価格')] === '' ? null : Number(r[c('価格')]), memo: String(r[c('メモ')] || ''),
+    updatedAt: r[c('更新日時')] instanceof Date ? Utilities.formatDate(r[c('更新日時')], tz, 'yyyy-MM-dd HH:mm') : String(r[c('更新日時')] || ''),
+    by: String(r[c('更新者')] || '')
+  })).filter(x => x.storeId && x.from && x.menu);
+}
+
+// 店×機械ごとに版(いつから)でまとめる。today より後は予定
+function _menuVersionsByMachine_(rows, storeId, today) {
+  const by = {};
+  rows.filter(r => r.storeId === storeId).forEach(r => {
+    const m = by[r.machineIndex] = by[r.machineIndex] || {};
+    (m[r.from] = m[r.from] || []).push(r);
+  });
+  const out = {};
+  Object.keys(by).forEach(mi => {
+    const froms = Object.keys(by[mi]).sort();
+    const past = froms.filter(f => f <= today);
+    const cur = past.length ? past[past.length - 1] : '';
+    const strip = f => by[mi][f].map(r => ({ row: r.row, position: r.position, category: r.category, menu: r.menu, temp: r.temp, size: r.size, price: r.price, memo: r.memo }));
+    out[mi] = {
+      machineIndex: Number(mi),
+      current: cur ? { from: cur, items: strip(cur), updatedAt: by[mi][cur][0].updatedAt, by: by[mi][cur][0].by } : null,
+      upcoming: froms.filter(f => f > today).map(f => ({ from: f, items: strip(f) })),
+      past: past.slice(0, -1).reverse().map(f => ({ from: f, items: strip(f) }))
+    };
+  });
+  return out;
+}
+
+// 写真の読み取り結果(店舗別の料金タブ)を店×機械ごとに
+function _priceReadingsByStore_(ss) {
+  const sh = ss.getSheetByName(PRICE_LEDGER_TAB);
+  const out = {};
+  if (!sh || sh.getLastRow() <= 1) return out;
+  const tz = ss.getSpreadsheetTimeZone();
+  const n = sh.getLastRow() - 1;
+  const vals = sh.getRange(2, 1, n, PRICE_LEDGER_COLS.length).getValues();
+  const forms = sh.getRange(2, PRICE_LEDGER_COLS.length, n, 1).getFormulas();
+  vals.forEach((r, i) => {
+    const sid = _normalizeStoreId_(String(r[2] || '')); if (!sid) return;
+    const mi = _menuMachineIndex_(r[3]);
+    const s = out[sid] = out[sid] || {};
+    const m = s[mi] = s[mi] || { machineIndex: mi, readAt: '', photo: '', items: [] };
+    const at = r[11] instanceof Date ? Utilities.formatDate(r[11], tz, 'yyyy-MM-dd HH:mm') : String(r[11] || '');
+    if (at > m.readAt) m.readAt = at;
+    const pm = String(forms[i][0] || '').match(/HYPERLINK\("([^"]+)"/);
+    if (pm) m.photo = pm[1];
+    m.items.push({ row: r[4], position: r[5], category: '', menu: String(r[6] || ''), temp: String(r[7] || ''), size: String(r[8] || ''),
+      price: r[9] === '' ? null : Number(r[9]), memo: r[10] ? '読み取り: ' + r[10] : '' });
+  });
+  return out;
+}
+
+// 店の仕入先(apex/cs3/toyo)。機械が未設定ならアペックス扱い
+function _storeMenuVendors_(storeId) {
+  const sm = (_settingJson_('store_machines', {}) || {})[storeId];
+  const defs = _settingJson_('machine_defs', null) || MENU_DEFAULT_MACHINE_DEFS;
+  const v = (Array.isArray(sm) && sm.length ? sm : ['100rs']).map(k => (defs.find(d => d.key === k) || {}).vendor).filter(Boolean);
+  return v.length ? v : ['apex'];
+}
+
+function _menuIngRows_(ss) {
+  const sh = ss.getSheetByName(MENU_ING_TAB);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, MENU_ING_COLS.length).getValues()
+    .filter(r => String(r[0]).trim())
+    .map(r => ({ keys: String(r[0]).split(/[、,，／/]/).map(_menuKey_).filter(Boolean), type: String(r[1] || '').trim(),
+      ings: String(r[2] || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean), memo: String(r[3] || '') }));
+}
+
+// 店の適用中のメニューに要る原料と、取扱商品(store_product_cfg)の過不足
+function _menuIngredientDiff_(ss, storeId, today, ctx) {
+  ctx = ctx || {};
+  const rows = ctx.rows || _menuRows_(ss);
+  const versions = _menuVersionsByMachine_(rows, storeId, today || _menuToday_());
+  const menus = [];
+  Object.keys(versions).forEach(mi => { const c = versions[mi].current; if (c) c.items.forEach(it => menus.push(it.menu)); });
+  const ingRows = ctx.ingRows || _menuIngRows_(ss);
+  const vLabels = _storeMenuVendors_(storeId).map(v => MENU_VENDOR_LABELS[v]).filter(Boolean);
+  const products = ctx.products || (_settingJson_('all_products', []) || []);
+  const productNames = products.map(p => String(p.name || ''));
+  const excluded = ((ctx.cfg || _settingJson_('store_product_cfg', {}) || {})[storeId]) || null;
+  const isShown = n => !Array.isArray(excluded) || excluded.indexOf(n) < 0;
+  const need = {}, unmapped = [], emptyMapped = [], seen = {};
+  menus.forEach(name => {
+    const k = _menuKey_(name);
+    if (!k || seen[k]) return;
+    seen[k] = true;
+    const cands = ingRows.filter(r => r.keys.indexOf(k) >= 0);
+    const hit = cands.find(r => vLabels.indexOf(r.type) >= 0) || cands.find(r => !r.type);
+    if (!hit) { unmapped.push(name); return; }
+    if (!hit.ings.length) { if (!/原料なし/.test(hit.memo)) emptyMapped.push(name); return; }
+    hit.ings.forEach(n => { (need[n] = need[n] || []).push(name); });
+  });
+  // 「使わない候補」は対応表に出てくる原料(この店の機械の種類のもの)だけ(カップ・砂糖などは出さない)。メニューが無い店は出さない
+  const universe = {};
+  ingRows.filter(r => !r.type || vLabels.indexOf(r.type) >= 0).forEach(r => r.ings.forEach(n => { universe[n] = true; }));
+  const toShow = Object.keys(need).filter(n => productNames.indexOf(n) >= 0 && !isShown(n)).map(n => ({ product: n, menus: need[n] }));
+  const toHide = menus.length ? Object.keys(universe).filter(n => productNames.indexOf(n) >= 0 && isShown(n) && !need[n]) : [];
+  return { storeId: storeId, hasMenu: menus.length > 0, toShow: toShow, toHide: toHide, unmapped: unmapped, emptyMapped: emptyMapped,
+    unknownIngredients: Object.keys(need).filter(n => productNames.indexOf(n) < 0) };
+}
+
+function _menuLedger_() {
+  const ss = _ensurePriceLedger_();
+  _ensureMenuTabs_(ss);
+  return ss;
+}
+
+// 管理画面: 1店のメニュー(機械ごとの適用中・予定・過去の版、写真の読み取り結果、原料の過不足)
+function getStoreMenu(storeId) {
+  const sid = _normalizeStoreId_(String(storeId || ''));
+  if (!sid) return { error: 'storeId がありません' };
+  const ss = _menuLedger_();
+  const rows = _menuRows_(ss);
+  const today = _menuToday_();
+  const versions = _menuVersionsByMachine_(rows, sid, today);
+  const readings = _priceReadingsByStore_(ss)[sid] || {};
+  return { ok: true, storeId: sid, storeName: _storeNames_()[sid] || sid, today: today, url: ss.getUrl(),
+    vendors: _storeMenuVendors_(sid).map(v => MENU_VENDOR_LABELS[v] || v),
+    machines: Object.keys(versions).map(k => versions[k]).sort((a, b) => a.machineIndex - b.machineIndex),
+    readings: Object.keys(readings).map(k => readings[k]).sort((a, b) => a.machineIndex - b.machineIndex),
+    ingredients: _menuIngredientDiff_(ss, sid, today, { rows: rows }) };
+}
+
+// 管理画面: 全店の一覧(適用中の版・予定・写真・原料の過不足の件数)
+function getStoreMenuList() {
+  const ss = _menuLedger_();
+  const rows = _menuRows_(ss);
+  const today = _menuToday_();
+  const readings = _priceReadingsByStore_(ss);
+  const names = _storeNames_();
+  const ctx = { rows: rows, ingRows: _menuIngRows_(ss), products: _settingJson_('all_products', []) || [], cfg: _settingJson_('store_product_cfg', {}) || {} };
+  const stores = _allStoreIds_().map(id => {
+    const v = _menuVersionsByMachine_(rows, id, today);
+    const rd = readings[id] || {};
+    const d = _menuIngredientDiff_(ss, id, today, ctx);
+    return { storeId: id, storeName: names[id] || id, area: _areaForStore_(id) || '',
+      machines: Object.keys(v).map(k => v[k]).sort((a, b) => a.machineIndex - b.machineIndex).map(m => ({
+        machineIndex: m.machineIndex, from: m.current ? m.current.from : '', count: m.current ? m.current.items.length : 0,
+        updatedAt: m.current ? m.current.updatedAt : '', upcoming: m.upcoming.map(u => u.from) })),
+      readings: Object.keys(rd).map(k => ({ machineIndex: rd[k].machineIndex, readAt: rd[k].readAt })),
+      toShow: d.toShow.length, toHide: d.toHide.length, unmapped: d.unmapped.length + d.emptyMapped.length };
+  });
+  return { ok: true, today: today, url: ss.getUrl(), stores: stores };
+}
+
+// 1店×1機械の版を保存(同じ いつから の版は入れ替え)。items が空ならその版を消す
+function saveStoreMenu(storeId, machineIndex, from, items, by) {
+  const sid = _normalizeStoreId_(String(storeId || ''));
+  const mi = Math.max(0, parseInt(machineIndex, 10) || 0);
+  const f = _menuDate_(from, 'Asia/Tokyo');
+  if (!sid) return { error: 'storeId がありません' };
+  if (!f) return { error: '「いつから」の日付がありません' };
+  let list = items;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch (e) { return { error: 'bad_items' }; } }
+  list = (Array.isArray(list) ? list : []).filter(it => it && String(it.menu || '').trim());
+  const ss = _menuLedger_();
+  const sh = ss.getSheetByName(MENU_TAB);
+  const old = _menuRows_(ss).filter(r => r.storeId === sid && r.machineIndex === mi && r.from === f).map(r => r._row).sort((a, b) => b - a);
+  old.forEach(r => sh.deleteRow(r));
+  if (list.length) {
+    const area = _areaForStore_(sid) || '';
+    const name = _storeNames_()[sid] || sid;
+    const at = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+    const num = x => (x === '' || x == null || isNaN(Number(x))) ? '' : Number(x);
+    const vals = list.map(it => [area, name, sid, (mi + 1) + '台目', f, num(it.row), num(it.position), String(it.category || ''),
+      String(it.menu).trim(), String(it.temp || ''), String(it.size || ''), num(it.price), String(it.memo || ''), at, String(by || '')]);
+    const start = sh.getLastRow() + 1;
+    sh.getRange(start, MENU_COLS.indexOf('いつから') + 1, vals.length, 1).setNumberFormat('@');
+    sh.getRange(start, 1, vals.length, MENU_COLS.length).setValues(vals);
+  }
+  return { ok: true, removed: old.length, added: list.length };
+}
+
+// 原料の過不足のうち、本部がチェックしたものを取扱商品に反映する(show=表示する品、hide=表示しない品)
+function applyMenuIngredients(storeId, show, hide) {
+  const sid = _normalizeStoreId_(String(storeId || ''));
+  if (!sid) return { error: 'storeId がありません' };
+  const s = (Array.isArray(show) ? show : []).map(String), h = (Array.isArray(hide) ? hide : []).map(String);
+  if (!s.length && !h.length) return { ok: true, changed: 0 };
+  const names = (_settingJson_('all_products', []) || []).map(p => String(p.name || ''));
+  const bad = s.concat(h).filter(n => names.indexOf(n) < 0);
+  if (bad.length) return { error: '商品一覧に無い品があります：' + bad.join('、') };
+  const cfg = _settingJson_('store_product_cfg', {}) || {};
+  const next = (Array.isArray(cfg[sid]) ? cfg[sid] : []).filter(n => s.indexOf(n) < 0);
+  h.forEach(n => { if (next.indexOf(n) < 0) next.push(n); });
+  const patch = {}; patch[sid] = next;
+  const r = saveSettingMerge('store_product_cfg', JSON.stringify(patch));
+  return r && r.ok ? { ok: true, changed: s.length + h.length } : r;
+}
+
+// 管理画面の「取扱商品」で store_product_cfg が変わったとき、変わったマスだけ台帳に書く(台帳が無ければ何もしない)
+function _ledgerReflectPortalChange_(oldCfg, newCfg) {
+  const ss = _productLedgerSs_();
+  if (!ss) return;
+  const sh = ss.getSheetByName(PRODUCT_LEDGER_TAB);
+  if (!sh || sh.getLastRow() <= PRODUCT_LEDGER_HEAD_ROWS) return;
+  const lastCol = sh.getLastColumn();
+  const ids = sh.getRange(PRODUCT_LEDGER_HEAD_ROWS, 1, 1, lastCol).getValues()[0].map(x => String(x).trim());
+  const nameCol = sh.getRange(PRODUCT_LEDGER_HEAD_ROWS + 1, 2, sh.getLastRow() - PRODUCT_LEDGER_HEAD_ROWS, 1).getValues().map(r => String(r[0]).trim());
+  const names = _storeNames_();
+  const logRows = [];
+  const at = new Date();
+  const sids = {};
+  Object.keys(oldCfg || {}).concat(Object.keys(newCfg || {})).forEach(s => { sids[s] = true; });
+  Object.keys(sids).forEach(sid => {
+    const before = Array.isArray((oldCfg || {})[sid]) ? oldCfg[sid] : [];
+    const after = Array.isArray((newCfg || {})[sid]) ? newCfg[sid] : [];
+    const c = ids.indexOf(sid);
+    const flip = before.filter(n => after.indexOf(n) < 0).map(n => [n, true]).concat(after.filter(n => before.indexOf(n) < 0).map(n => [n, false]));
+    flip.forEach(([n, shown]) => {
+      const r = nameCol.indexOf(n);
+      if (c >= PRODUCT_LEDGER_FIRST_STORE_COL - 1 && r >= 0) sh.getRange(PRODUCT_LEDGER_HEAD_ROWS + 1 + r, c + 1).setValue(shown);
+      logRows.push([at, names[sid] || sid, n, shown ? '表示する' : '表示しない', c < 0 || r < 0 ? '管理画面（台帳に行・列が無い）' : '管理画面']);
+    });
+  });
+  if (logRows.length) {
+    const log = _ensureProductLedgerLog_(ss);
+    log.getRange(log.getLastRow() + 1, 1, logRows.length, 5).setValues(logRows);
+  }
 }
 
 // "2026-07"のような年月文字列を書き込むと、Sheetsが日付型セルへ自動変換し、
@@ -2210,7 +3822,10 @@ function _haversineMeters(lat1, lng1, lat2, lng2) {
 // 対応。連打や複数端末からのほぼ同時押しで別々の行が2つできてしまう問題も、この「当日1人1行」への
 // 統一で結果的に解消される——クライアント側の連打防止(doAttendanceClockInのボタン無効化)は
 // あくまで補助で、こちらがデータ上の最終防御）
-function saveAttendance(storeId, name, lat, lng) {
+// noLocation: 端末が位置情報を渡せないとき(許可が外れた・アプリ内のブラウザで開いた等)に「位置情報なしで記録する」で押した打刻。
+// 店から離れた打刻と同じ「要確認」(within_range=false)にして、本人の申告時刻と映像で本部が確かめる(2026-11-20 藤が丘)
+function saveAttendance(storeId, name, lat, lng, noLocation) {
+  if (noLocation) { lat = ''; lng = ''; }
   const sheet = getSheet(SHEET_ATTENDANCE);
   ensureHeaders(sheet, ATTENDANCE_COLS);
 
@@ -2220,8 +3835,9 @@ function saveAttendance(storeId, name, lat, lng) {
   let withinRange = '';
   if (base && base.lat != null && base.lng != null && lat != null && lng != null) {
     const dist = _haversineMeters(Number(lat), Number(lng), Number(base.lat), Number(base.lng));
-    withinRange = dist <= ATTENDANCE_THRESHOLD_M;
+    withinRange = dist <= (ATTENDANCE_THRESHOLD_BY_STORE[storeId] || ATTENDANCE_THRESHOLD_M);
   }
+  if (noLocation) withinRange = false;
 
   const now = new Date();
   // 「同じ日に同じ人がもう一度打刻したら上書き」の"同じ日"は暦日ではなく営業日(AM4:30締め)で
@@ -2244,7 +3860,10 @@ function saveAttendance(storeId, name, lat, lng) {
       if ((data[i][nameIdx] || '') !== (name || '')) continue;
       const clocked = _dateTimeStr(data[i][dateIdx]);
       if (!clocked || _businessDateFromDateTime_(clocked) !== todayBizDate) continue;
-      sheet.getRange(i + 2, 1, 1, ATTENDANCE_COLS.length).setValues([[data[i][idIdx], storeId, name, now, lat, lng, withinRange]]);
+      sheet.getRange(i + 2, 1, 1, 7).setValues([[data[i][idIdx], storeId, name, now, lat, lng, withinRange]]);
+      // 押し直したら前回の申告時刻は消す(離れた場所でまた押したら、改めて入れてもらう)
+      const rsIdx = hdrs.indexOf('reported_start');
+      if (rsIdx >= 0) sheet.getRange(i + 2, rsIdx + 1).setValue('');
       updatedExisting = true;
       break;
     }
@@ -2254,8 +3873,57 @@ function saveAttendance(storeId, name, lat, lng) {
   // 通知の送信はここでは行わず、_notifyに要否だけ載せてdoPostへ返す（doPostがLockService解放後に送信する。
   // 通知はシートの読み書きと競合しない独立した処理なので、他店舗の書き込みをブロックする理由が無い）
   const result = { ok: true, withinRange, updated: updatedExisting };
-  if (withinRange === false) result._notify = { type: 'attendanceGpsIssue', storeId, name };
+  if (withinRange === false && ATTENDANCE_GPS_NOTIFY_ENABLED) result._notify = { type: 'attendanceGpsIssue', storeId, name };
   return result;
+}
+
+// 打刻し忘れ・打刻が残らなかった日の分を、本部があとから足す(2026-11-06、栄生で名前を入れずに押して 11/2〜11/5 が残らなかった)。
+// 管理者・スクリプトの鍵だけ(AUTH_*_ACTIONS に入れない)。clockedAt は 'yyyy-MM-dd HH:mm' か 'yyyy-MM-dd HH:mm:ss'。
+// 店舗内で押した扱い(within_range=true、位置は空)にして、業務した日数に数える。同じ人・同じ営業日の打刻があれば足さない
+function addAttendanceRecord(storeId, name, clockedAt) {
+  storeId = String(storeId || '').trim(); name = String(name || '').trim(); clockedAt = String(clockedAt || '').trim();
+  if (!storeId || !name) return { error: '店舗と名前は必須です' };
+  const m = clockedAt.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return { error: '日時は yyyy-MM-dd HH:mm の形で入れてください' };
+  const at = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  if (at.getTime() > Date.now()) return { error: '先の日時は入れられません' };
+  const bizDate = _businessDateFromDateTime_(Utilities.formatDate(at, _sheetTz(), 'yyyy-MM-dd HH:mm:ss'));
+  const dup = getAttendance(storeId).find(r => String(r.name || '').trim() === name && _businessDateFromDateTime_(r.clocked_at) === bizDate);
+  if (dup) return { ok: true, skipped: true, existing: dup.clocked_at };
+  const sheet = getSheet(SHEET_ATTENDANCE);
+  ensureHeaders(sheet, ATTENDANCE_COLS);
+  sheet.appendRow([Utilities.getUuid(), storeId, name, at, '', '', true]);
+  _invalidateAttendanceCache_();
+  return { ok: true, added: Utilities.formatDate(at, _sheetTz(), 'yyyy-MM-dd HH:mm:ss') };
+}
+
+// 店から離れた打刻(要確認)の本人申告「実際に業務を始めた時刻」を、その人の今日(営業日)の打刻の行に書く(2026-10-28)。
+// 管理者が映像で確かめるときの目安。打刻の判定(within_range)は変えない
+function setAttendanceStartTime(storeId, name, time) {
+  time = String(time || '').trim();
+  if (!/^\d{2}:\d{2}$/.test(time)) return { error: '時刻の形が正しくありません' };
+  const sheet = getSheet(SHEET_ATTENDANCE);
+  if (sheet.getLastRow() <= 1) return { error: '今日の打刻が見つかりません' };
+  let hdrs = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+  let rsIdx = hdrs.indexOf('reported_start');
+  if (rsIdx < 0) {
+    rsIdx = hdrs.length;
+    sheet.getRange(1, rsIdx + 1).setValue('reported_start');
+    sheet.getRange(1, rsIdx + 1, sheet.getMaxRows(), 1).setNumberFormat('@'); // "09:30"が時刻型に変わらないように
+  }
+  const storeIdx = hdrs.indexOf('store_id'), nameIdx = hdrs.indexOf('name'), dateIdx = hdrs.indexOf('clocked_at');
+  const todayBizDate = _businessDateFromDateTime_(Utilities.formatDate(new Date(), _sheetTz(), 'yyyy-MM-dd HH:mm:ss'));
+  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(storeIdx, nameIdx, dateIdx) + 1).getValues();
+  for (let i = data.length - 1; i >= 0; i--) {
+    if (String(data[i][storeIdx]) !== String(storeId)) continue;
+    if ((data[i][nameIdx] || '') !== (name || '')) continue;
+    const clocked = _dateTimeStr(data[i][dateIdx]);
+    if (!clocked || _businessDateFromDateTime_(clocked) !== todayBizDate) continue;
+    sheet.getRange(i + 2, rsIdx + 1).setNumberFormat('@').setValue(time);
+    _invalidateAttendanceCache_();
+    return { ok: true };
+  }
+  return { error: '今日の打刻が見つかりません' };
 }
 
 // 業務開始履歴の取り消し(2026-09-05追加)。パートナーが休みの日に誤って(社員が代わりに等)
@@ -2372,13 +4040,193 @@ function getOnboardingProgress(name) {
   return rows;
 }
 
+// 受講記録を人ごとに消す(試しに入れた名前の片付け用、管理者/スクリプト)。nameが空なら何もしない
+function deleteOnboardingProgress(name) {
+  name = String(name || '').trim();
+  if (!name) return { error: 'nameは必須です' };
+  const sheet = getSheet(SHEET_ONBOARDING);
+  if (sheet.getLastRow() <= 1) return { ok: true, deleted: 0 };
+  const data = sheet.getDataRange().getValues();
+  const ni = data[0].map(String).indexOf('name');
+  let deleted = 0;
+  for (let i = data.length - 1; i >= 1; i--) {
+    if (String(data[i][ni]).trim() === name) { sheet.deleteRow(i + 1); deleted++; }
+  }
+  return { ok: true, deleted };
+}
+
+// 試験運用の管理表(Googleスプレッドシート、2026-10-19)の「ガイダンス」の列を受講記録から書き直す。
+// 表のIDは Script Properties ONBOARDING_TRACK_SHEET_ID(setOnboardingTrackSheet で設定。公開リポジトリなのでコードに書かない)。
+// 見出しの行(「店舗」「ガイダンスを受けた人」がある行)から下の店舗名で店を探し、
+// 「ガイダンスを受けた人」「全章を終えた人」「進み具合（いちばん進んだ人）」「最後に受けた日」だけを書く(他の列は人が入力する)。
+// 毎朝 sendDailyAttendanceCheck の最初に呼ぶ。?action=syncOnboardingTrackSheet でいつでも実行できる
+const ONB_CHAPTER_COUNT = 9;
+function setOnboardingTrackSheet(id) {
+  PropertiesService.getScriptProperties().setProperty('ONBOARDING_TRACK_SHEET_ID', String(id || '').trim());
+  return { ok: true };
+}
+function syncOnboardingTrackSheet() {
+  const id = PropertiesService.getScriptProperties().getProperty('ONBOARDING_TRACK_SHEET_ID');
+  if (!id) return { ok: false, skipped: 'ONBOARDING_TRACK_SHEET_ID が未設定' };
+  const sh = SpreadsheetApp.openById(id).getSheets()[0];
+  const data = sh.getDataRange().getValues();
+  const hdrRow = data.findIndex(r => r.map(String).indexOf('店舗') >= 0 && r.map(String).indexOf('ガイダンスを受けた人') >= 0);
+  if (hdrRow < 0) return { ok: false, error: '見出しの行が見つかりません' };
+  const h = data[hdrRow].map(String);
+  const col = { store: h.indexOf('店舗'), people: h.indexOf('ガイダンスを受けた人'), done: h.indexOf('全章を終えた人'),
+                prog: h.indexOf('進み具合（いちばん進んだ人）'), last: h.indexOf('最後に受けた日') };
+  // 店名 → 店舗ID(stores.js と、管理画面で足した店 custom_stores)
+  const nameToId = {};
+  const strip = n => String(n || '').trim().replace(/店$/, '');
+  Object.entries(_storeNames_()).forEach(([sid, nm]) => { nameToId[strip(nm)] = sid; });
+  const customRow = getSettings().find(r => r.key === 'custom_stores');
+  Object.entries(_jsonOr_(customRow ? customRow.value : '{}', {})).forEach(([sid, v]) => { if (v && v.name) nameToId[strip(v.name)] = sid; });
+  // 受講記録を店×人の章にまとめる
+  const byStore = {}, lastAt = {};
+  getOnboardingProgress().forEach(r => {
+    const sid = String(r.store_id || '');
+    ((byStore[sid] = byStore[sid] || {})[r.name] = byStore[sid][r.name] || {})[r.chapter] = true;
+    if (String(r.completed_at || '') > (lastAt[sid] || '')) lastAt[sid] = String(r.completed_at || '');
+  });
+  let updated = 0, unknown = [];
+  for (let i = hdrRow + 1; i < data.length; i++) {
+    const nm = strip(data[i][col.store]);
+    if (!nm) break;
+    const sid = nameToId[nm];
+    if (!sid) { unknown.push(nm); continue; }
+    const people = byStore[sid] || {};
+    const counts = Object.entries(people).map(([n, ch]) => [n, Object.keys(ch).length]);
+    const vals = {
+      people: counts.map(([n, c]) => n + '（' + c + '/' + ONB_CHAPTER_COUNT + '章）').join('、'),
+      done: counts.filter(([, c]) => c >= ONB_CHAPTER_COUNT).map(([n]) => n).join('、'),
+      prog: counts.length ? Math.max.apply(null, counts.map(([, c]) => c)) + ' / ' + ONB_CHAPTER_COUNT + '章' : '',
+      last: lastAt[sid] ? lastAt[sid].slice(0, 10).replace(/-/g, '/') : '',
+    };
+    Object.keys(vals).forEach(k => { if (col[k] >= 0) sh.getRange(i + 1, col[k] + 1).setNumberFormat('@').setValue(vals[k]); });
+    updated++;
+  }
+  // 説明の行の「○○時点」を最終更新の日時に書き換える
+  const note = 'ガイダンス」の列は社内ポータルの受講状況';
+  for (let i = 0; i < hdrRow; i++) {
+    const j = data[i].map(String).findIndex(v => v.indexOf(note) >= 0);
+    if (j >= 0) {
+      sh.getRange(i + 1, j + 1).setValue('「案内文」「送った日」「メモ」は手で入力。「ガイダンス」の列は社内ポータルの受講状況から毎朝自動で書き込みます（最終更新 '
+        + Utilities.formatDate(new Date(), _sheetTz(), 'yyyy/MM/dd HH:mm') + '）。');
+      break;
+    }
+  }
+  return { ok: true, updated, unknown };
+}
+
+// 管理表の「担当者」の列に名前を書く(人が決める情報なので毎朝の自動更新では触らない)。列が無ければ「店舗」の右に足す。
+// owners は {店舗名(末尾の「店」は有っても無くても可): 担当者名} のJSON。空文字を渡すとその店の欄を空にする
+// 管理表の人が入力する列(「案内文」「送った日」「メモ」など、見出しが既にある列)に、店ごとの値を書く(2026-10-28、管理者/スクリプト)。
+// valuesJson = {"店舗名": "値", ...}。日付も文字列のまま書く(Sheetsに日付型へ変えさせない)
+function setOnboardingTrackValues(column, valuesJson) {
+  const id = PropertiesService.getScriptProperties().getProperty('ONBOARDING_TRACK_SHEET_ID');
+  if (!id) return { ok: false, error: 'ONBOARDING_TRACK_SHEET_ID が未設定' };
+  const vals = _jsonOr_(valuesJson || '{}', {});
+  const strip = n => String(n || '').trim().replace(/店$/, '');
+  const want = {}; Object.keys(vals).forEach(k => { want[strip(k)] = String(vals[k] == null ? '' : vals[k]); });
+  const sh = SpreadsheetApp.openById(id).getSheets()[0];
+  const data = sh.getDataRange().getValues();
+  const hdrRow = data.findIndex(r => r.map(String).indexOf('店舗') >= 0 && r.map(String).indexOf('ガイダンスを受けた人') >= 0);
+  if (hdrRow < 0) return { ok: false, error: '見出しの行が見つかりません' };
+  const h = data[hdrRow].map(String);
+  const sc = h.indexOf('店舗'), vc = h.findIndex(x => x.trim() === String(column || '').trim());
+  if (vc < 0) return { ok: false, error: '列が見つかりません: ' + column, headers: h };
+  const done = [];
+  for (let i = hdrRow + 1; i < data.length; i++) {
+    const nm = strip(data[i][sc]);
+    if (!nm) break;
+    if (want[nm] !== undefined) { sh.getRange(i + 1, vc + 1).setNumberFormat('@').setValue(want[nm]); done.push(nm); }
+  }
+  return { ok: true, updated: done, notFound: Object.keys(want).filter(k => done.indexOf(k) < 0) };
+}
+// 管理表に店の行を足す(2026-10-28、全店へ広げるため。管理者/スクリプト)。rowsJson = [{"area":"東海","store":"栄"}, ...]。
+// 表にもう有る店は飛ばす。最後の店の行のすぐ下に行を差し込み、書式は最後の店の行からコピーする。No は続きの番号
+function addOnboardingTrackStores(rowsJson) {
+  const id = PropertiesService.getScriptProperties().getProperty('ONBOARDING_TRACK_SHEET_ID');
+  if (!id) return { ok: false, error: 'ONBOARDING_TRACK_SHEET_ID が未設定' };
+  const rows = _jsonOr_(rowsJson || '[]', []);
+  const strip = n => String(n || '').trim().replace(/店$/, '');
+  const sh = SpreadsheetApp.openById(id).getSheets()[0];
+  const data = sh.getDataRange().getValues();
+  const hdrRow = data.findIndex(r => r.map(String).indexOf('店舗') >= 0 && r.map(String).indexOf('ガイダンスを受けた人') >= 0);
+  if (hdrRow < 0) return { ok: false, error: '見出しの行が見つかりません' };
+  const h = data[hdrRow].map(String);
+  const sc = h.indexOf('店舗'), nc = h.indexOf('No'), ac = h.indexOf('エリア');
+  let last = hdrRow, maxNo = 0;
+  const have = {};
+  for (let i = hdrRow + 1; i < data.length; i++) {
+    const nm = strip(data[i][sc]);
+    if (!nm) break;
+    have[nm] = true; last = i;
+    if (nc >= 0 && Number(data[i][nc]) > maxNo) maxNo = Number(data[i][nc]);
+  }
+  const add = rows.filter(r => r && r.store && !have[strip(r.store)]);
+  if (!add.length) return { ok: true, added: [] };
+  sh.insertRowsAfter(last + 1, add.length);
+  const width = h.length;
+  sh.getRange(last + 1, 1, 1, width).copyFormatToRange(sh, 1, width, last + 2, last + 1 + add.length);
+  const vals = add.map((r, k) => {
+    const row = new Array(width).fill('');
+    if (nc >= 0) row[nc] = maxNo + k + 1;
+    if (ac >= 0) row[ac] = r.area || '';
+    row[sc] = r.store;
+    return row;
+  });
+  sh.getRange(last + 2, 1, add.length, width).setValues(vals);
+  return { ok: true, added: add.map(r => r.store) };
+}
+function setOnboardingTrackOwners(ownersJson) {
+  const id = PropertiesService.getScriptProperties().getProperty('ONBOARDING_TRACK_SHEET_ID');
+  if (!id) return { ok: false, error: 'ONBOARDING_TRACK_SHEET_ID が未設定' };
+  const owners = _jsonOr_(ownersJson || '{}', {});
+  const strip = n => String(n || '').trim().replace(/店$/, '');
+  const want = {}; Object.keys(owners).forEach(k => { want[strip(k)] = String(owners[k] || ''); });
+  const sh = SpreadsheetApp.openById(id).getSheets()[0];
+  let data = sh.getDataRange().getValues();
+  const hdrRow = data.findIndex(r => r.map(String).indexOf('店舗') >= 0 && r.map(String).indexOf('ガイダンスを受けた人') >= 0);
+  if (hdrRow < 0) return { ok: false, error: '見出しの行が見つかりません' };
+  let h = data[hdrRow].map(String);
+  if (h.indexOf('担当者') < 0) {
+    sh.insertColumnAfter(h.indexOf('店舗') + 1);
+    sh.getRange(hdrRow + 1, h.indexOf('店舗') + 2).setValue('担当者')
+      .setBackground('#22703d').setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center');
+    sh.setColumnWidth(h.indexOf('店舗') + 2, 110);
+    data = sh.getDataRange().getValues(); h = data[hdrRow].map(String);
+  }
+  const sc = h.indexOf('店舗'), oc = h.indexOf('担当者');
+  const done = [];
+  for (let i = hdrRow + 1; i < data.length; i++) {
+    const nm = strip(data[i][sc]);
+    if (!nm) break;
+    if (want[nm] !== undefined) { sh.getRange(i + 1, oc + 1).setValue(want[nm]); done.push(nm); }
+  }
+  return { ok: true, updated: done, notFound: Object.keys(want).filter(k => done.indexOf(k) < 0) };
+}
+
 function getAttendanceTabData(storeId) {
   const result = { history: [], leaveRequests: [] };
   try { result.history = getAttendance(storeId); }
   catch (e) { result.historyError = e.message; }
   try { result.leaveRequests = getLeaveRequests(storeId); }
   catch (e) { result.leaveRequestsError = e.message; }
+  try { result.suggestedName = _attendanceSuggestedName_(storeId, result.history); }
+  catch (e) { result.suggestedName = ''; }
   return result;
+}
+
+// 打刻の名前欄に最初から入れておく名前(2026-11-06 塩川さん「名前の入力は自動で。毎回入力するの手間だし、入れ忘れで打刻が残らない」)。
+// その店で最後に打刻した人の名前、無ければガイダンスの受講記録にあるその店の人(新しい順の最初)。端末に前回の名前があればそちらが先(画面側)
+function _attendanceSuggestedName_(storeId, history) {
+  const last = (history || []).find(r => String(r.name || '').trim());
+  if (last) return String(last.name).trim();
+  if (!storeId) return '';
+  const onb = getOnboardingProgress().filter(r => String(r.store_id) === String(storeId) && String(r.name || '').trim())
+    .sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)));
+  return onb.length ? String(onb[0].name).trim() : '';
 }
 
 // 承認ステップなし、申請した瞬間に即時確定（2026-07-23確定仕様）。
@@ -2557,6 +4405,12 @@ function getDeliveryHistory(storeId, month) {
 }
 
 function saveDeliveryHistory(storeId, row) {
+  // 同じ依頼(idと品)を2回納品済みにしない(2026-11-25)。duplicate を返すと端末は当月納品にも足さない。
+  // 発注の行も消しておく(別の端末が生き返らせた行が残っていると、また「届きましたか？」で聞かれるため)
+  if (row && row.id) {
+    const dup = _deliveryHistoryRowsCached_().some(h => String(h.store_id) === String(storeId) && String(h.id) === String(row.id) && String(h.product) === String(row.product));
+    if (dup) { deleteOrderRows([row.id]); return { ok: true, duplicate: true }; }
+  }
   const sheet = getDeliveryHistorySheet();
   ensureHeaders(sheet, DELIVERY_HISTORY_COLS);
   sheet.appendRow(DELIVERY_HISTORY_COLS.map(c => {
@@ -2566,7 +4420,29 @@ function saveDeliveryHistory(storeId, row) {
     return (v === undefined || v === null) ? '' : v;
   }));
   _invalidateDeliveryHistoryCache_();
+  if (row && row.id) deleteOrderRows([row.id]);
   return { ok: true };
+}
+
+// 店舗の「届いた数が違う」(2026-11-06)。発注した数(本部が直した数を含む)と届いた数が違うと、本部(塩川用Bot)へ知らせる。
+// 納品済みにするのは画面側(届いた数で saveDeliveryHistory)。ここは知らせるだけ
+function reportDeliveryMismatch(storeId, b) {
+  if (!storeId || !b || !b.product || !b.delivered) return { error: '商品と届いた数は必須です' };
+  const clip = v => String(v == null ? '' : v).slice(0, 200);
+  const lines = ['【届いた数が違う】' + (_storeNames_()[storeId] || storeId),
+    '商品: ' + clip(b.product),
+    '発注した数: ' + clip(b.ordered) + '／届いた数: ' + clip(b.delivered),
+    '依頼日: ' + clip(b.requestDate) + '／発注日: ' + clip(b.orderDate)];
+  if (b.note) lines.push('メモ: ' + clip(b.note));
+  lines.push('業者に確かめて、足りない分の対応を決めてください（店舗では届いた数で納品済みになっています）');
+  // バグ報告の一覧にも「修正依頼」として残す(2026-11-27 布袋駅。通知の見出しが「バグ報告」なのに一覧に無く、
+  // 返信も完了もできなかった)。業者への確認が要る内容なので、自動調査(dispatchBugTriage_)は動かさない
+  const content = lines.join('\n');
+  let r = null;
+  try { r = submitBugReport(storeId, 'request', content, 'partner', '', [], '', ''); } catch (e) { console.error('届いた数の違いを一覧に残せませんでした: ' + e.message); }
+  if (!r || r.error || !r._notify) { sendBugReportToOwnerBot_(content); return { ok: true }; }
+  r._notify.isNew = false;
+  return { ok: true, no: r.no, _notify: r._notify };
 }
 
 // 全店舗一括削除（clearAllOrders）からのみ呼ばれる想定。対象店舗の行をすべて削除する
@@ -2690,12 +4566,15 @@ function _steraSheetIdsForRange_(fromDateExclusive, toDateInclusive) {
 const INVENTORY_LOG_CACHE_KEY = 'inventory_log_rows_v1';
 // sheetId省略時は現行ファイル(従来通りの挙動・キャッシュキーも変えない)。年またぎで旧ファイルを
 // 指定された場合だけキャッシュキーをsheetIdごとに分ける(現行ファイルのキャッシュと混ざらないように)
+// 1回の実行の中では読んだ棚卸ログを使い回す（2026-11-04。100KBを超えるとキャッシュに入らず、店ごとに読み直していた）
+const _inventoryLogMemo = {};
 function _inventoryLogRowsCached_(sheetId) {
   const id = sheetId || INVENTORY_SHEET_ID;
+  if (_inventoryLogMemo[id]) return _inventoryLogMemo[id];
   const cache = CacheService.getScriptCache();
   const cacheKey = id === INVENTORY_SHEET_ID ? INVENTORY_LOG_CACHE_KEY : (INVENTORY_LOG_CACHE_KEY + ':' + id);
   const cached = cache.get(cacheKey);
-  if (cached) return JSON.parse(cached);
+  if (cached) return (_inventoryLogMemo[id] = JSON.parse(cached));
   const sheet = getInventorySheet(id);
   const data = sheet.getLastRow() > 1 ? sheet.getDataRange().getValues() : [];
   // Date型セルはJSON化でUTC文字列に化けてしまうため、キャッシュに入れる前に文字列化しておく
@@ -2704,12 +4583,13 @@ function _inventoryLogRowsCached_(sheetId) {
     v instanceof Date ? Utilities.formatDate(v, _invSheetTz(id), "yyyy-MM-dd'T'HH:mm:ss") : v
   ));
   try { cache.put(cacheKey, JSON.stringify(safe), 25); } catch (e) {} // 100KB超過時は諦めて次回も都度読む
-  return safe;
+  return (_inventoryLogMemo[id] = safe);
 }
 // sheetId省略時は現行ファイルのキャッシュのみ無効化(従来通り)。年またぎで旧ファイルへ書き込んだ
 // 場合はそちらのキャッシュキーを無効化する必要がある(saveInventorySnapshot参照、2026-09-12)
 function _invalidateInventoryLogCache_(sheetId) {
   const id = sheetId || INVENTORY_SHEET_ID;
+  delete _inventoryLogMemo[id];
   const cacheKey = id === INVENTORY_SHEET_ID ? INVENTORY_LOG_CACHE_KEY : (INVENTORY_LOG_CACHE_KEY + ':' + id);
   try { CacheService.getScriptCache().remove(cacheKey); } catch (e) {}
 }
@@ -2860,6 +4740,16 @@ function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
     // 既存行のうちどれか1つに残っている値を引き継ぐ(remarksを消した端末の送信で他端末の備考を消さない)
     const anyExisting = Object.values(existingByProduct)[0];
     const effectiveRemarks = remarks || (anyExisting ? anyExisting[remarksIdx] : '');
+    // 単価・金額は商品設定(all_products)の単価で計算し直す。店舗の端末には単価を渡さないので(_sanitizeSettingsRows_)、
+    // 端末が送る price は 0 になる。商品設定に無い品だけ端末の値をそのまま使う(2026-10-18)
+    const priceByName = {};
+    _settingJson_('all_products', []).forEach(p => { if (p && p.name && p.price !== undefined && p.price !== '') priceByName[p.name] = Number(p.price) || 0; });
+    rows = rows.map(r => {
+      if (!r || priceByName[r.product] === undefined) return r;
+      const price = priceByName[r.product];
+      const end = (r.end_stock === null || r.end_stock === undefined || r.end_stock === '') ? null : Number(r.end_stock);
+      return Object.assign({}, r, { price: price, amount: end === null ? null : price * end });
+    });
     const newRows = rows.map(r => {
       const existing = existingByProduct[r.product];
       return INVENTORY_COLS.map((c, i) => {
@@ -2868,6 +4758,8 @@ function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
         if (c === 'remarks')      return effectiveRemarks;
         if (c === 'updated_at')   return now;
         if (c === 'store_type')   return _isFcStore_(storeId) ? 'FC' : '直営';
+        // FC店は原料に値段を付けない(2026-10-19 ユーザー決定)。前の値を残さず空にする
+        if ((c === 'price' || c === 'amount') && _isFcStore_(storeId)) return '';
         const v = r[c];
         if (v === undefined || v === null || v === '') {
           // 今回未入力(空欄)の項目は、既存のシート上の値をそのまま残す(他端末の入力を消さない)
@@ -3018,6 +4910,271 @@ function getInventoryDeliveryAuto(storeId, periodLabel) {
     totals[row.product] = (totals[row.product] || 0) + row.qty;
   });
   return totals;
+}
+
+// ----------------------------------------------------------------
+// inventory_transfer（複数店舗の担当者が入力する店舗間の在庫移動、2026-10-17）
+// ----------------------------------------------------------------
+// 担当者はsettingsのmulti_store_managers（[{id,name,password,stores:[店舗ID…]}]、管理画面
+// 「設定 › 店舗 › 複数店舗の担当者」）に登録された人。移動元・移動先とも担当店舗の中だけ入力できる。
+// 記録は2か所: ①このシート(誰が・いつ・どこからどこへ。取り消しの管理用)
+// ②inventory_delivery_autoに「移動先 +数量」「移動元 −数量」の2行。当月納品として合計されるので、
+// 棚卸の消費量・店舗タブ・月初発注・在庫推定は既存の計算のまま移動を反映する。
+// 取り消しは①にcancelled_atを入れ、②に逆の2行を追記する(追記だけのログなので行は消さない)。
+// ⚠ GAS側には今もログイン確認が無い(担当者IDを信じるだけ)。担当店舗の確認は入力ミス防止のためのもの。
+const SHEET_INV_TRANSFER = 'inventory_transfer';
+// 2026-11-12: 末尾に status/sent_by/received_at/received_by を追加(どの店からでも送り、受け取る店が確定する形)。
+// status: ''=担当者の移動(その場で確定、従来どおり) / '移動中' / '受け取り済み' / '取り消し'
+const INV_TRANSFER_COLS  = ['transfer_id', 'period_label', 'from_store', 'to_store', 'product', 'qty',
+                            'manager_id', 'manager_name', 'note', 'created_at', 'cancelled_at',
+                            'status', 'sent_by', 'received_at', 'received_by'];
+
+function getInventoryTransferSheet(sheetId) {
+  const ss = SpreadsheetApp.openById(sheetId || INVENTORY_SHEET_ID);
+  const sheet = ss.getSheetByName(SHEET_INV_TRANSFER) || ss.insertSheet(SHEET_INV_TRANSFER);
+  _ensureTransferCols_(sheet);
+  return sheet;
+}
+// 書き込みは INV_TRANSFER_COLS の並び(位置)、読み取りは見出し名なので、運用中のシートに後から足した列の見出しを
+// 宣言した位置に書いておく(ensureHeaders は空のシートにしか見出しを書かないため。CLAUDE.md「列追加の罠」)
+function _ensureTransferCols_(sheet) {
+  if (sheet.getLastRow() === 0) { sheet.appendRow(INV_TRANSFER_COLS); return; }
+  const width = Math.max(sheet.getLastColumn(), INV_TRANSFER_COLS.length);
+  const hdrs = sheet.getRange(1, 1, 1, width).getValues()[0].map(String);
+  INV_TRANSFER_COLS.forEach((c, i) => {
+    if (hdrs[i] === c) return;
+    if (hdrs[i]) throw new Error('inventory_transfer の' + (i + 1) + '列目の見出しが想定と違います: ' + hdrs[i]);
+    sheet.getRange(1, i + 1).setValue(c);
+  });
+}
+
+function _multiStoreManager_(managerId) {
+  const entry = getSettings().find(s => s.key === 'multi_store_managers');
+  if (!entry || !entry.value) return null;
+  let list;
+  try { list = JSON.parse(entry.value); } catch (e) { return null; }
+  if (!Array.isArray(list)) return null;
+  const m = list.find(x => x && String(x.id) === String(managerId));
+  if (!m) return null;
+  return { id: String(m.id), name: String(m.name || ''), stores: (m.stores || []).map(s => _normalizeStoreId_(String(s))) };
+}
+
+function _currentPeriodLabel_() {
+  return Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM');
+}
+
+function recordInventoryTransfer(managerId, fromStore, toStore, product, qty, note) {
+  const m = _multiStoreManager_(managerId);
+  if (!m) return { error: '担当者が登録されていません。管理者に確認してください' };
+  fromStore = _normalizeStoreId_(String(fromStore || ''));
+  toStore   = _normalizeStoreId_(String(toStore || ''));
+  if (!fromStore || !toStore || fromStore === toStore) return { error: '移動元と移動先に別々の店舗を選んでください' };
+  if (m.stores.indexOf(fromStore) < 0 || m.stores.indexOf(toStore) < 0) return { error: '担当店舗の間でしか移動できません' };
+  product = String(product || '').trim();
+  if (!product) return { error: '商品を選んでください' };
+  const n = Number(qty);
+  if (!(n > 0) || Math.floor(n) !== n) return { error: '数量は1以上の整数で入力してください' };
+
+  const periodLabel = _currentPeriodLabel_();
+  const sheetId = _inventorySheetIdForPeriod_(periodLabel);
+  const sheet = getInventoryTransferSheet(sheetId);
+  ensureHeaders(sheet, INV_TRANSFER_COLS);
+  const rec = {
+    transfer_id: 'tr_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+    period_label: periodLabel, from_store: fromStore, to_store: toStore, product: product, qty: n,
+    manager_id: m.id, manager_name: m.name, note: String(note || '').slice(0, 200),
+    created_at: new Date().toISOString(), cancelled_at: '',
+  };
+  const startRow = sheet.getLastRow() + 1;
+  // 期間ラベル・日時が日付型に自動変換されないよう、数量以外は文字列で固定する
+  sheet.getRange(startRow, 1, 1, INV_TRANSFER_COLS.length).setNumberFormat('@');
+  sheet.getRange(startRow, INV_TRANSFER_COLS.indexOf('qty') + 1).setNumberFormat('0');
+  sheet.getRange(startRow, 1, 1, INV_TRANSFER_COLS.length).setValues([INV_TRANSFER_COLS.map(c => rec[c])]);
+  recordInventoryDelivery(toStore, periodLabel, product, n);
+  recordInventoryDelivery(fromStore, periodLabel, product, -n);
+  return { ok: true, transfer: rec };
+}
+
+// 指定店舗(カンマ区切り)のどれかが移動元・移動先になっている移動を、指定期間(省略時は今月)について新しい順で返す
+function getInventoryTransfers(storeIdsCsv, periodLabel) {
+  const label = String(periodLabel || _currentPeriodLabel_());
+  const ids = String(storeIdsCsv || '').split(',').map(s => _normalizeStoreId_(s.trim())).filter(Boolean);
+  const sheetId = _inventorySheetIdForPeriod_(label);
+  const sheet = getInventoryTransferSheet(sheetId);
+  if (sheet.getLastRow() <= 1) return [];
+  const data = sheet.getDataRange().getValues();
+  const hdrs = data[0].map(String);
+  return data.slice(1).map(row => {
+    const r = {};
+    INV_TRANSFER_COLS.forEach(c => { const i = hdrs.indexOf(c); r[c] = i < 0 ? '' : row[i]; });
+    r.period_label = _invMonthLabelStr(r.period_label, sheetId);
+    r.qty = Number(r.qty || 0);
+    ['transfer_id', 'from_store', 'to_store', 'product', 'manager_id', 'manager_name', 'note', 'created_at', 'cancelled_at',
+     'status', 'sent_by', 'received_at', 'received_by']
+      .forEach(c => { r[c] = r[c] instanceof Date ? r[c].toISOString() : String(r[c] === undefined || r[c] === null ? '' : r[c]); });
+    return r;
+  }).filter(r => r.period_label === label && (!ids.length || ids.indexOf(r.from_store) >= 0 || ids.indexOf(r.to_store) >= 0))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+
+// 取り消しは今月の分だけ(締めた月の棚卸・発注の数字を後から動かさないため)
+function cancelInventoryTransfer(managerId, transferId) {
+  const m = _multiStoreManager_(managerId);
+  if (!m) return { error: '担当者が登録されていません。管理者に確認してください' };
+  const periodLabel = _currentPeriodLabel_();
+  const sheetId = _inventorySheetIdForPeriod_(periodLabel);
+  const sheet = getInventoryTransferSheet(sheetId);
+  if (sheet.getLastRow() <= 1) return { error: '移動の記録が見つかりません' };
+  const data = sheet.getDataRange().getValues();
+  const hdrs = data[0].map(String);
+  const col = c => hdrs.indexOf(c);
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][col('transfer_id')]) !== String(transferId)) continue;
+    const label = _invMonthLabelStr(data[i][col('period_label')], sheetId);
+    if (label !== periodLabel) return { error: '先月以前の移動は取り消せません。管理者に連絡してください' };
+    if (String(data[i][col('cancelled_at')] || '')) return { error: 'すでに取り消し済みです' };
+    const fromStore = String(data[i][col('from_store')]), toStore = String(data[i][col('to_store')]);
+    if (m.stores.indexOf(fromStore) < 0 || m.stores.indexOf(toStore) < 0) return { error: '担当店舗の移動ではないため取り消せません' };
+    const product = String(data[i][col('product')]), n = Number(data[i][col('qty')] || 0);
+    const cell = sheet.getRange(i + 1, col('cancelled_at') + 1);
+    cell.setNumberFormat('@');
+    cell.setValue(new Date().toISOString());
+    recordInventoryDelivery(toStore, periodLabel, product, -n);
+    recordInventoryDelivery(fromStore, periodLabel, product, n);
+    return { ok: true };
+  }
+  return { error: '移動の記録が見つかりません' };
+}
+
+// ===== どの店からでも送れる在庫移動(2026-11-12 塩川さん「同一担当者じゃなくていい」) =====
+// 送る店が送った時点で、送った店の当月納品に −数量。受け取る店が「受け取った」を押した時点で、受け取った店の
+// (押した月の)当月納品に ＋数量。受け取られる前なら送った店(か本部)が取り消せる(−を戻す)。直営どうしだけ
+// (FC店は原料に値段を付けないため、原価の行き先がずれる)。担当者の移動(recordInventoryTransfer)はその場で確定のまま。
+const TRANSFER_OVERDUE_NOTIFY_DAYS = 3;
+
+function _prevPeriodLabel_(label) {
+  const parts = String(label).split('-').map(Number);
+  return parts[1] === 1 ? (parts[0] - 1) + '-12' : parts[0] + '-' + String(parts[1] - 1).padStart(2, '0');
+}
+// 移動中の記録は月をまたいでも残るので、今月と先月のファイルを探す(年またぎで別ファイルになる)
+function _transferSheetIds_() {
+  const cur = _currentPeriodLabel_();
+  return [...new Set([_inventorySheetIdForPeriod_(cur), _inventorySheetIdForPeriod_(_prevPeriodLabel_(cur))])];
+}
+function _readTransfers_(sheetId) {
+  const sheet = getInventoryTransferSheet(sheetId);
+  if (sheet.getLastRow() <= 1) return { sheet: sheet, rows: [] };
+  const data = sheet.getDataRange().getValues();
+  const hdrs = data[0].map(String);
+  const rows = data.slice(1).map((row, i) => {
+    const r = { _row: i + 2 };
+    INV_TRANSFER_COLS.forEach(c => {
+      const k = hdrs.indexOf(c);
+      const v = k < 0 ? '' : row[k];
+      r[c] = v instanceof Date ? v.toISOString() : String(v === undefined || v === null ? '' : v);
+    });
+    const pk = hdrs.indexOf('period_label');
+    r.period_label = _invMonthLabelStr(pk < 0 ? '' : row[pk], sheetId);
+    r.qty = Number(r.qty || 0);
+    return r;
+  });
+  return { sheet: sheet, rows: rows };
+}
+function _findTransfer_(transferId) {
+  const ids = _transferSheetIds_();
+  for (let i = 0; i < ids.length; i++) {
+    const got = _readTransfers_(ids[i]);
+    const r = got.rows.find(x => x.transfer_id === String(transferId));
+    if (r) return { sheet: got.sheet, r: r };
+  }
+  return null;
+}
+function _setTransferCells_(sheet, row, vals) {
+  Object.keys(vals).forEach(c => {
+    const cell = sheet.getRange(row, INV_TRANSFER_COLS.indexOf(c) + 1);
+    cell.setNumberFormat('@');
+    cell.setValue(vals[c]);
+  });
+}
+
+function sendInventoryTransfer(fromStore, toStore, product, qty, note, sentBy) {
+  fromStore = _normalizeStoreId_(String(fromStore || ''));
+  toStore   = _normalizeStoreId_(String(toStore || ''));
+  if (!fromStore || !toStore || fromStore === toStore) return { error: '送り先に別の店舗を選んでください' };
+  if (!_storeNames_()[toStore]) return { error: '送り先の店舗が見つかりません' };
+  if (_isFcStore_(fromStore) || _isFcStore_(toStore)) return { error: 'FC店とは在庫移動できません（直営店どうしだけ）' };
+  product = String(product || '').trim();
+  if (!product) return { error: '商品を選んでください' };
+  const n = Number(qty);
+  if (!(n > 0) || Math.floor(n) !== n) return { error: '数量は1以上の整数で入力してください' };
+  const periodLabel = _currentPeriodLabel_();
+  const sheet = getInventoryTransferSheet(_inventorySheetIdForPeriod_(periodLabel));
+  const rec = {
+    transfer_id: 'tr_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+    period_label: periodLabel, from_store: fromStore, to_store: toStore, product: product, qty: n,
+    manager_id: '', manager_name: '', note: String(note || '').slice(0, 200),
+    created_at: new Date().toISOString(), cancelled_at: '',
+    status: '移動中', sent_by: String(sentBy || '').slice(0, 50), received_at: '', received_by: '',
+  };
+  const startRow = sheet.getLastRow() + 1;
+  sheet.getRange(startRow, 1, 1, INV_TRANSFER_COLS.length).setNumberFormat('@');
+  sheet.getRange(startRow, INV_TRANSFER_COLS.indexOf('qty') + 1).setNumberFormat('0');
+  sheet.getRange(startRow, 1, 1, INV_TRANSFER_COLS.length).setValues([INV_TRANSFER_COLS.map(c => rec[c])]);
+  recordInventoryDelivery(fromStore, periodLabel, product, -n);
+  return { ok: true, transfer: rec };
+}
+
+// 受け取る店(storeId)の「受け取った」。本部も代わりに押せる(通行証の確認で範囲外の店は止まる)
+function receiveInventoryTransfer(storeId, transferId, receivedBy) {
+  storeId = _normalizeStoreId_(String(storeId || ''));
+  const f = _findTransfer_(transferId);
+  if (!f) return { error: '移動の記録が見つかりません' };
+  const r = f.r;
+  if (r.to_store !== storeId) return { error: 'この店舗あての移動ではありません' };
+  if (r.status === '受け取り済み') return { ok: true, already: true };
+  if (r.status !== '移動中') return { error: r.status === '取り消し' ? '送った店が取り消した移動です' : '受け取りの確認が要らない移動です' };
+  _setTransferCells_(f.sheet, r._row, { status: '受け取り済み', received_at: new Date().toISOString(), received_by: String(receivedBy || '').slice(0, 50) });
+  recordInventoryDelivery(r.to_store, _currentPeriodLabel_(), r.product, r.qty);
+  return { ok: true };
+}
+
+// 送った店(storeId)の取り消し。受け取られる前だけ(−を、送った月の当月納品に戻す)
+function cancelSentInventoryTransfer(storeId, transferId) {
+  storeId = _normalizeStoreId_(String(storeId || ''));
+  const f = _findTransfer_(transferId);
+  if (!f) return { error: '移動の記録が見つかりません' };
+  const r = f.r;
+  if (r.from_store !== storeId) return { error: 'この店舗が送った移動ではありません' };
+  if (r.status !== '移動中') return { error: r.status === '受け取り済み' ? 'もう受け取られたので取り消せません。本部に連絡してください' : '取り消せない移動です' };
+  _setTransferCells_(f.sheet, r._row, { status: '取り消し', cancelled_at: new Date().toISOString() });
+  recordInventoryDelivery(r.from_store, r.period_label, r.product, r.qty);
+  return { ok: true };
+}
+
+// 受け取る店あての移動中の移動(今月・先月のファイル)
+function getIncomingTransfers(storeId) {
+  storeId = _normalizeStoreId_(String(storeId || ''));
+  const out = [];
+  _transferSheetIds_().forEach(sid => _readTransfers_(sid).rows.forEach(r => {
+    if (r.status === '移動中' && r.to_store === storeId) { delete r._row; out.push(r); }
+  }));
+  return out.sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+}
+
+// 送ってから TRANSFER_OVERDUE_NOTIFY_DAYS 日たっても受け取られていない移動を塩川用Botへ(毎朝 sendDailyOrderNotification)
+function notifyOverdueTransfers_() {
+  const limit = Date.now() - TRANSFER_OVERDUE_NOTIFY_DAYS * 86400000;
+  const rows = [];
+  _transferSheetIds_().forEach(sid => _readTransfers_(sid).rows.forEach(r => {
+    if (r.status === '移動中' && new Date(r.created_at).getTime() <= limit) rows.push(r);
+  }));
+  if (!rows.length) return { ok: true, count: 0 };
+  const names = _storeNames_();
+  const lines = ['【受け取られていない在庫移動】送ってから' + TRANSFER_OVERDUE_NOTIFY_DAYS + '日以上たっても、受け取る店で「受け取った」が押されていません。', ''];
+  rows.sort((a, b) => (a.created_at < b.created_at ? -1 : 1)).forEach(r => lines.push('・' + (names[r.from_store] || r.from_store) + ' → ' +
+    (names[r.to_store] || r.to_store) + '　' + r.product + ' ' + r.qty + '個（' + Utilities.formatDate(new Date(r.created_at), 'Asia/Tokyo', 'M/d') + ' 送信）'));
+  sendBugReportToOwnerBot_(lines.join('\n').slice(0, 1900));
+  return { ok: true, count: rows.length };
 }
 
 // ----------------------------------------------------------------
@@ -4069,7 +6226,7 @@ function buildStoreInventorySheet(storeId, periodLabel) {
 const STORE_INV_SOURCE_COL_NOTES = {
   open_stock: '元データ: inventory_log の期首在庫。修正は inventory_log 側で行い、店舗タブを作り直してください(このタブを直接直しても作り直すと元に戻ります)。',
   end_stock: '元データ: inventory_log の期末在庫(棚卸で送られた数字)。修正は inventory_log 側で行い、店舗タブを作り直してください(このタブを直接直しても作り直すと元に戻ります)。',
-  delivery: '元データ: inventory_delivery_auto(「納品済み」ボタンの記録)の合計。修正は inventory_delivery_auto に補正行を追記し、inventory_log の当月納品・消費量も直してから、店舗タブを作り直してください。',
+  delivery: '元データ: inventory_delivery_auto(「納品済み」ボタンの記録と、店舗間の在庫移動=移動先+・移動元−)の合計。修正は inventory_delivery_auto に補正行を追記し、inventory_log の当月納品・消費量も直してから、店舗タブを作り直してください。',
   disposed_qty: '元データ: inventory_log の処分数量。修正は inventory_log 側で行い、店舗タブを作り直してください。',
   daily_count: '元データ: inventory_log のデイリーカウント(棚卸送信時点のチェックシート合計)。修正は inventory_log 側で行い、店舗タブを作り直してください。',
   reorder_target: '元データ: 管理者ポータルの「発注基準値設定(月初発注)」。修正はポータルで行い、店舗タブを作り直してください。',
@@ -4289,7 +6446,7 @@ function ensureReorderRulesSheet_() {
     ['1. 目標在庫数を決める: 基準値(Q列)が設定されていればその値。未設定なら 消費量×1.2(安全在庫のバッファ)。'],
     ['2. 発注数 = max(0, 目標在庫数 − 期末在庫)。在庫が目標を上回っていれば発注数は0。'],
     ['3. ケースサイズ(D列)が登録されている商品は、結果をケースサイズの倍数に四捨五入(0.5ケース以上は切り上げ)。ただしアペックス・CS3の原料はケースに丸めず袋・個単位(2026-10-10〜)。'],
-    ['3-2. アペックスの発注書(支店ごと1通)では、さらに店舗ごとに「どれか1品は1ケース以上」にする(足りなければコーヒー豆を1ケースに。豆が無い店はケースにいちばん近い品)。この調整はR列には出ません。トーヨーはBカートの記載単位(ケース)が最低ロット。'],
+    ['3-2. アペックスの発注書(支店ごと1通)では、さらに店舗ごとに「どれか1品は1ケース以上」にする(足りなければ、発注する品のうち消費の多い品＝基準値が1ケース以上の品を1ケースに。豆を優先。在庫が基準値以上の品・ココアなど消費の少ない品は上げない。上げられる品が無い店はその月は見送り、翌月にまとめる。月末在庫が基準値の半分未満の品があれば selfcafe001 にメールで知らせる)。この調整はR列には出ません。トーヨーはBカートの記載単位(ケース)が最低ロット。'],
     ['4. 例外: ケース丸め対象の商品で、丸めた結果が0ケースでも、丸める前の発注数が0より大きく、かつ期末在庫が実際に0(売り切れ)なら、最低1ケースは発注する(売り切れなのに発注数0と表示される事故を防ぐため)。'],
     ['5. 保管上限(ケース数)が商品マスタに設定されている商品は、期末在庫+発注数がその上限を超えないよう発注数をさらに抑える(冷凍庫スペース対策等)。保管上限は数式内に値として埋め込まれ、シート上には列として表示されません。'],
     ['6. ケースサイズが無い商品は、四捨五入(0.5未満切り捨て・0.5以上切り上げ)で整数にする(例: 渋谷神南の抹茶ラテ)。'],
@@ -4454,7 +6611,7 @@ const APEX_REORDER_RECIPIENTS = {
 //
 // 数量のルール（2026-10-09 塩川さん）:
 //   ・アペックス・CS3: 袋・個単位（ケースに丸めない）。ただし店舗ごとに、どれか1品は1ケース以上にする
-//     （アペックスの最低発注条件。全部の合計ではなく1品で1ケース）。満たさないときはコーヒー豆を1ケースにする（豆が無い店はケースにいちばん近い品）
+//     （アペックスの最低発注条件。全部の合計ではなく1品で1ケース）。満たさないときは発注する品のうち消費の多い品（基準値が1ケース以上）を1ケースにする（豆を優先。在庫が足りている品・消費の少ない品は上げない。上げられる品が無い店はその月は見送り、2026-10-18）
 //   ・トーヨー（JCC）: 従来どおりケース単位（Bカートの記載単位が最低発注ロット）
 function _settingJson_(key, fallback) {
   const e = getSettings().find(s => s.key === key);
@@ -4462,7 +6619,24 @@ function _settingJson_(key, fallback) {
   try { return JSON.parse(e.value); } catch (err) { return fallback; }
 }
 
-function _applyReorderRounding_(raw) {
+// ===== 長期休業前のまとめ発注（2026-11-09 塩川さん） =====
+// アペックスの年末年始・GW・お盆の休業前は、最終発注日までに棚卸を前倒しし、休業明けの納品まで持つよう多めに発注する（年2〜3回）。
+// 設定 reorder_cover = {"2026-11": {"months": 1.75, "label": "年末年始", "stores": {店舗ID: 月数}}}
+//   その月(periodLabel)の棚卸からの月初発注だけ、アペックス・CS3 の基準値を「months か月分」に広げる。
+//   基準値はふだん約35日分(月の使用数の最大×35/30)なので、広げた基準値 = 切り上げ(基準値 × months × 30/35)。
+//   stores は店ごとの月数(置き場所が狭い店など)。設定が無い月はふだんどおり。トーヨーは対象外(休業日が別)
+//   「どの品も1ケースに届かない店は見送り」はふだんどおり(消費の少ない品を1ケース頼むと何か月分にもなるため)。ただし見送った店の知らせは、
+//   広げた基準値の8割を切る品(休業明けの納品まで持たない見込み)を対象にする。人が最終発注日までに都度発注するか決める
+// PC からは selfcafe-automation の scripts/reorder_cover.py（設定・全支店の試算・作成）
+function _reorderCover_(periodLabel, storeId) {
+  const c = (_settingJson_('reorder_cover', {}) || {})[String(periodLabel)];
+  if (!c) return null;
+  const months = Number((c.stores || {})[storeId] || c.months);
+  if (!(months > 0)) return null;
+  return { months, label: String(c.label || '') };
+}
+
+function _applyReorderRounding_(raw, opts) {
   const all = raw.map(it => {
     const qty = it.vendor === 'toyo'
       ? _reorderQtyPieces_(it.target, it.endStock, it.casePieces, it.stockCapCases)
@@ -4474,14 +6648,28 @@ function _applyReorderRounding_(raw) {
   if (apexOrdered.length && !apexOrdered.some(it => it.qty >= it.casePieces)) {
     // どの品も1ケースに届かないときは、コーヒー豆を1ケースにする(2026-10-10 塩川さん: いちばん消費が早く、場所もとらないため)。
     // 豆が複数あれば、発注数が多い方(同じなら基準値が大きい方)。豆が無い店だけ、ケースにいちばん近い品を1ケースにする
-    const beans = apexAll.filter(it => /ロースト|ブレンド|豆/.test(String(it.product)))
-      .sort((a, b) => (b.qty - a.qty) || (b.target - a.target));
-    const top = beans[0] || apexOrdered.reduce((a, b) => (b.qty / b.casePieces > a.qty / a.casePieces ? b : a));
-    top.qtyBefore = top.qty;
-    top.qty = Math.max(top.qty, top.casePieces);
-    top.bumped = true;
+    // 2026-10-18 塩川さん: 在庫が基準値以上で発注数0の品(Wロースト=基準値0 も含む)はケースに上げない(十分にある品は発注しない)。
+    // さらに、ケースに上げてよいのは「消費の多い品」= 基準値(約35日分)が1ケース以上の品だけ(ココア・紅茶など
+    // 1ケースを使い切るのに1か月以上かかる品は上げない)。候補は発注数が1以上の品だけ(apexOrdered)
+    const big = apexOrdered.filter(it => Number(it.target) >= it.casePieces);
+    if (big.length) {
+      const beans = big.filter(it => /ロースト|ブレンド|豆/.test(String(it.product)))
+        .sort((a, b) => (b.qty - a.qty) || (b.target - a.target));
+      const top = beans[0] || big.reduce((a, b) => (b.qty / b.casePieces > a.qty / a.casePieces ? b : a));
+      top.qtyBefore = top.qty;
+      top.qty = Math.max(top.qty, top.casePieces);
+      top.bumped = true;
+    } else {
+      // 上げられる品が無い店は、その月はアペックスの品を発注しない(翌月、消費の多い品が1ケースになるときに合わせて頼む。
+      // 2026-10-18 塩川さん「A」)。月末在庫が基準値の半分未満の品は「次の発注まで持たないかも」として知らせる(risk)
+      // 休業前のまとめ発注の月は、次の発注が休業明けになるので、広げた基準値の8割（約6週＝休業明けの納品まで）を切る品を risk にする
+      const riskRatio = opts && opts.cover ? 0.8 : 0.5;
+      apexOrdered.forEach(it => { it.held = true; it.risk = Number(it.endStock) < Number(it.target) * riskRatio; });
+    }
   }
-  return all.filter(it => it.qty > 0);
+  const out = all.filter(it => it.qty > 0 && !it.held);
+  out.held = all.filter(it => it.held);
+  return out;
 }
 
 // ===== トーヨー（JCC）店舗の月初発注（2026-10-10） =====
@@ -4549,7 +6737,10 @@ function _storeIsToyo_(storeId) {
   return Array.isArray(m) && m.indexOf('jcc') >= 0;
 }
 
-function _toyoReorderItems_(storeId, periodLabel) {
+// 届いていない発注は「発注済み（発注日あり）」だけ在庫に足す。店の依頼（発注日なし）はまだ頼んでいないので、
+// 足さずに「依頼」として数に入れる（基準値から出した数と依頼の数の多いほう）。2026-11-03 上里: 抹茶ラテの依頼3袋を
+// 届いていない発注と数えて0になり、依頼の品が頼まれないところだった。基準値の無い品・棚卸に無い品の依頼も足す
+function _toyoReorderItems_(storeId, periodLabel, orders) {
   const targets = _getReorderTargets_()[storeId];
   if (!targets || !Object.keys(targets).length) return { submitted: false, noTargets: true, items: [] };
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
@@ -4557,6 +6748,12 @@ function _toyoReorderItems_(storeId, periodLabel) {
   const idx = {};
   INVENTORY_COLS.forEach((c, i) => { idx[c] = i; });
   const meta = _productMeta_();
+  const onOrder = _onOrderPieces_(storeId, periodLabel, orders);
+  const split = product => {
+    const rows = (onOrder[product] || {}).rows || [];
+    const sum = st => rows.filter(x => x.status === st).reduce((a, x) => a + x.pieces, 0);
+    return { ordered: sum('発注済み'), requested: sum('依頼中'), requestIds: rows.filter(x => x.status === '依頼中').map(x => x.id) };
+  };
   const items = [];
   let submitted = false;
   for (let i = 1; i < data.length; i++) {
@@ -4571,11 +6768,23 @@ function _toyoReorderItems_(storeId, periodLabel) {
     const info = meta[r[idx.product]] || {};
     if (info.vendor !== 'toyo') continue;
     const lot = info.casePieces || 1;
-    const target = Number(targets[code]), stock = Number(endStock);
+    const sp = split(r[idx.product]);
+    const target = Number(targets[code]), stock = Number(endStock) + sp.ordered;
     const need = Math.max(0, target - stock);
-    items.push({ code, product: r[idx.product], target, endStock: stock, lot, qty: Math.ceil(need / lot) * lot,
-      unitPrice: info.price || 0, added: 0 });
+    const qty = Math.max(Math.ceil(need / lot) * lot, Math.ceil(sp.requested / lot) * lot);
+    items.push({ code, product: r[idx.product], target, endStock: stock, counted: Number(endStock), onOrder: sp.ordered,
+      requested: sp.requested, requestIds: sp.requestIds, lot, qty, unitPrice: info.price || 0, added: 0 });
   }
+  // 基準値が無い・棚卸に無い品の依頼
+  if (submitted) Object.keys(onOrder).forEach(product => {
+    const info = meta[product] || {};
+    if (info.vendor !== 'toyo' || items.some(it => it.product === product)) return;
+    const sp = split(product);
+    if (!(sp.requested > 0)) return;
+    const lot = info.casePieces || 1;
+    items.push({ code: String(info.code || ''), product, target: 0, endStock: sp.ordered, counted: null, onOrder: sp.ordered,
+      requested: sp.requested, requestIds: sp.requestIds, lot, qty: Math.ceil(sp.requested / lot) * lot, unitPrice: info.price || 0, added: 0 });
+  });
   return { submitted, items: _toyoTopUp_(items) };
 }
 
@@ -4611,7 +6820,10 @@ function buildToyoReorder(storeId, periodLabel, dryRun) {
   const total = _toyoAmount_(items);
   const storeName = _storeNames_()[storeId] || storeId;
   const periodJa = _periodLabelJa_(periodLabel);
-  const lines = items.map(it => `${String(it.product).replace(/^㋣/, '')}：${_toyoQtyText_(it)}${it.added ? `（送料無料に乗せるため+${it.added}）` : ''}　${(it.qty * it.unitPrice).toLocaleString()}円`);
+  const lines = items.map(it => `${String(it.product).replace(/^㋣/, '')}：${_toyoQtyText_(it)}${it.added ? `（送料無料に乗せるため+${it.added}）` : ''}${it.onOrder ? `（届いていない発注 ${it.onOrder} を差し引き）` : ''}${it.requested ? `（店の依頼 ${it.requested} を含む）` : ''}　${(it.qty * it.unitPrice).toLocaleString()}円`);
+  // 届いていない発注があって、今回は頼まなくてよくなった品も書いておく(押し忘れで実は届いている場合に気づけるように)
+  r.items.filter(it => it.onOrder && !(it.qty > 0)).forEach(it =>
+    lines.push(`（${String(it.product).replace(/^㋣/, '')}：届いていない発注 ${it.onOrder} があるので今回は無し）`));
   lines.push(`${TOYO_MAINTENANCE_NAME}：1回（毎月。単品注文不可）`);
   // 「トーベンのカートに入れる」リンク（2026-10-16）。qty はポータルの数（lot の倍数）なので lot で割ると Bカートの単位
   const cartUrl = _toyoCartUrl_(storeId, items.map(it => ({ code: String(it.code), siteQty: Math.round(it.qty / (it.lot || 1)) })));
@@ -4629,13 +6841,195 @@ function buildToyoReorder(storeId, periodLabel, dryRun) {
     .concat(lines, ['', `商品総額（税抜） ${total.toLocaleString()}円 → ${total >= TOYO_FREE_SHIPPING ? '送料無料' : `送料がかかります（${TOYO_FREE_SHIPPING.toLocaleString()}円未満）`}`,
       '', '配送先はこの店舗を選び、注文確定は人が行います。']
       .concat(cartUrl ? ['', 'トーベンのカートに入れる（iPhone の Safari で開く。設定は https://selfcafe.github.io/internal-web-system/tools/bcart-setup.html ）:', cartUrl] : [])).join('\n');
+  // スマホの Gmail は下書きを編集画面で開くので、文字だけの URL はリンクにならない（2026-11-04 塩川さん）。
+  // HTML の本文にカートのボタンを付ける。ボタンが押せないアプリ向けに、長押しでコピーできる URL も残す
+  const opts = { htmlBody: _toyoMemoHtml_(body, cartUrl) };
+  // それでもスマホの下書きではボタンも押せなかった（2026-11-04）。カートのリンクは塩川用Botにボタンで送る（Bot なら押せる）
+  let botNote = '';
+  if (cartUrl) { try { sendToyoMonthlyToBot_(storeId, periodLabel, lines, cartUrl, false); } catch (e) { botNote = e.message; console.error('トーヨー発注のBot通知:', e.message); } }
   if (existing.length) {
-    existing[0].update(to, subject, body);
+    existing[0].update(to, subject, body, opts);
     existing.slice(1).forEach(d => d.deleteDraft());
-    return Object.assign(result, { draftUpdated: true });
+    return Object.assign(result, { draftUpdated: true }, botNote ? { botError: botNote } : {});
   }
-  GmailApp.createDraft(to, subject, body);
-  return Object.assign(result, { draftCreated: true });
+  GmailApp.createDraft(to, subject, body, opts);
+  return Object.assign(result, { draftCreated: true }, botNote ? { botError: botNote } : {});
+}
+
+// トーヨーの月初発注のカートのリンクを塩川用Bot（gas/gbp-photo-bot の action 'toyoMonthly'）へ送る（2026-11-04）。
+// 棚卸を送り直すたびに buildToyoReorder が呼ばれるので、同じ店・月・内容は6時間に1回だけ送る（force は管理画面・スクリプトから送り直すとき）
+function sendToyoMonthlyToBot_(storeId, periodLabel, lines, cartUrl, force) {
+  const props = PropertiesService.getScriptProperties();
+  const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
+  if (!url || !apiKey) throw new Error('GBP_PHOTO_BOT_URL / GBP_PHOTO_BOT_API_KEY が未設定です');
+  if (!/^https:\/\/mirubiki-coffee\.i16\.bcart\.jp\//.test(String(cartUrl || ''))) throw new Error('カートのリンクがありません');
+  lines = (Array.isArray(lines) ? lines : []).map(String);
+  const cache = CacheService.getScriptCache();
+  const key = 'toyobot_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
+    [storeId, periodLabel, cartUrl].concat(lines).join('\n'), Utilities.Charset.UTF_8));
+  if (!force && cache.get(key)) return { ok: true, skipped: 'already_sent' };
+  const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ action: 'toyoMonthly', apiKey, store: _storeNames_()[storeId] || storeId, period: _periodLabelJa_(periodLabel),
+      area: TOYO_STORE_AREA[storeId] || '', lines, url: cartUrl }) });
+  let out = {};
+  try { out = JSON.parse(res.getContentText()); } catch (e) {}
+  if (!out.ok) throw new Error('Botへの送信失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+  cache.put(key, '1', 21600);
+  return { ok: true, sent: out.sent || 1 };
+}
+
+function _toyoMemoHtml_(body, cartUrl) {
+  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const head = cartUrl ? body.split('トーベンのカートに入れる')[0].replace(/\s+$/, '') : body;
+  let html = `<div style="font-family:sans-serif;font-size:15px;line-height:1.6">${head.split('\n').map(esc).join('<br>')}`;
+  if (cartUrl) {
+    html += `<br><br><a href="${esc(cartUrl)}" style="display:inline-block;background:#d97706;color:#fff;font-weight:bold;text-decoration:none;padding:12px 20px;border-radius:8px">トーベンのカートに入れる</a><br><br>` +
+      `<span style="font-size:13px;color:#555">iPhone の Safari で開いてください（設定は <a href="https://selfcafe.github.io/internal-web-system/tools/bcart-setup.html">こちら</a>）。<br>` +
+      `ボタンが押せないときは、下のURLを長押しでコピーして Safari に貼り付けてください。</span><br>` +
+      `<a href="${esc(cartUrl)}" style="font-size:12px;word-break:break-all">${esc(cartUrl)}</a>`;
+  }
+  return html + '</div>';
+}
+
+// ===== トーヨーの月初発注を発注タブに記録する（2026-11-03） =====
+// 発注メモ（buildToyoReorder）は Gmail の下書きを作るだけで、発注タブに行が入らなかった（現場が検品できず、
+// 次の月初でも届いていない発注として差し引かれない）。本部が Bカートで注文を確定したあとに、管理画面の
+// 「トーヨー月初発注」の［発注登録］（registerToyoMonthlyOrder）で発注日入りの行（＝検品待ち）を入れる。
+//   ・行は店×月で1グループ（group_id = monthly_toyo_<店>_<月>）。押し直しても行は増えず、数を上書きする
+//   ・店の依頼（未発注）の品は、その依頼の行をそのまま発注済みにする（新しい行は作らない）
+//   ・見送った品の依頼は、理由つきで否認する。依頼の無い品の見送りは toyo_monthly_log に理由を残す
+// 下書きの時点では入れない（注文しなかったときに記録だけ残らないように）
+const TOYO_MONTHLY_LOG_KEY = 'toyo_monthly_log';
+function _toyoMonthlyGroup_(storeId, periodLabel) { return 'monthly_toyo_' + storeId + '_' + periodLabel; }
+function _toyoMonthlyTag_(periodLabel) { return 'トーヨー 月初発注（' + _periodLabelJa_(periodLabel) + '分）'; }
+// その店・その月に登録済みの行（グループが同じか、依頼の行を発注済みにしたもの＝備考に印）
+function _toyoMonthlyRegisteredRows_(storeId, periodLabel, orders) {
+  const g = _toyoMonthlyGroup_(storeId, periodLabel), tag = _toyoMonthlyTag_(periodLabel);
+  return (orders || getOrders()).filter(r => String(r.store_id) === String(storeId) && !r.denied &&
+    (String(r.group_id || '') === g || String(r.note || '').indexOf(tag) >= 0));
+}
+function _toyoStores_() {
+  const machines = _settingJson_('store_machines', {});
+  return Object.keys(machines).filter(sid => Array.isArray(machines[sid]) && machines[sid].indexOf('jcc') >= 0 && !_storeIsFullOp_(sid));
+}
+
+// 管理画面の一覧: トーヨーの店ごとの発注案と、登録済みかどうか
+function getToyoMonthlyPlans(periodLabel) {
+  if (!/^\d{4}-\d{2}$/.test(String(periodLabel || ''))) return { error: 'periodLabel（YYYY-MM）が要ります' };
+  const orders = getOrders();
+  const stores = _toyoStores_().map(sid => _toyoPlanForStore_(sid, periodLabel, orders));
+  return { ok: true, periodLabel, freeShipping: TOYO_FREE_SHIPPING, stores };
+}
+
+// 一覧の1店分。［発注登録］の返事にも入れて、画面は一覧を読み直さずにその店だけ書き換える（2026-11-04）
+function _toyoPlanForStore_(sid, periodLabel, orders) {
+  const meta = _productMeta_(), names = _storeNames_();
+  const log = _settingJson_(TOYO_MONTHLY_LOG_KEY, {});
+  const r = _toyoReorderItems_(sid, periodLabel, orders);
+  const registered = _toyoMonthlyRegisteredRows_(sid, periodLabel, orders).map(o => ({ id: String(o.id), product: o.product,
+    qty: o.qty, actual_qty: o.actual_qty, unit_mode: o.unit_mode, case_unit: o.case_unit, order_date: o.order_date, delivery_date: o.delivery_date }));
+  const items = (r.items || []).map(it => {
+    const m = meta[it.product] || {};
+    return Object.assign({}, it, { label: String(it.product).replace(/^㋣/, ''), unit: m.unit || '', caseOnly: !!m.caseOnly,
+      bean: TOYO_BEAN_CODES.indexOf(String(it.code)) >= 0, bcartId: TOYO_BCART_IDS[String(it.code)] || null });
+  });
+  return { storeId: sid, store: names[sid] || sid, area: TOYO_STORE_AREA[sid] || '',
+    // 行が無くても登録の記録があれば全部見送り（2026-11-04。前は「未登録」のままに見えた）
+    status: r.noTargets ? 'no_targets' : (!r.submitted ? 'not_submitted' : (registered.length ? 'registered' : (log[sid + '_' + periodLabel] ? 'skipped' : 'open'))),
+    items, registered, log: log[sid + '_' + periodLabel] || null };
+}
+
+// items: [{product, qty（ポータルの数＝袋・本・個。lot の倍数）}]、skips: [{product, reason}]
+function registerToyoMonthlyOrder(storeId, periodLabel, items, skips) {
+  storeId = _normalizeStoreId_(storeId);
+  if (!_storeNames_()[storeId]) return { error: '店舗が見つかりません: ' + storeId };
+  if (!/^\d{4}-\d{2}$/.test(String(periodLabel || ''))) return { error: 'periodLabel（YYYY-MM）が要ります' };
+  const meta = _productMeta_();
+  const orders = getOrders();
+  const mine = orders.filter(r => String(r.store_id) === String(storeId));
+  const group = _toyoMonthlyGroup_(storeId, periodLabel), tag = _toyoMonthlyTag_(periodLabel);
+  const before = _toyoMonthlyRegisteredRows_(storeId, periodLabel, orders);
+  const pending = product => mine.filter(r => r.product === product && !r.denied && !r.order_date);
+  const valid = (items || []).filter(it => it && it.product && Number(it.qty) > 0);
+  const bad = valid.filter(it => (meta[it.product] || {}).vendor !== 'toyo');
+  if (bad.length) return { error: 'トーヨーの商品ではありません: ' + bad.map(it => it.product).join('、') };
+  const stripTag = n => String(n || '').split('／').filter(x => x && x !== tag).join('／');
+  const bases = [];
+  const regItems = valid.map(it => {
+    const m = meta[it.product] || {};
+    // 前に登録した行 → 店の依頼の行 → 新しい行（id は店×月×商品で固定）の順に使う
+    const base = before.find(r => r.product === it.product) || pending(it.product)[0];
+    if (base) bases.push(Object.assign({}, base, { note: stripTag(base.note) }));
+    return { product: it.product, label: String(it.product), qty: Number(it.qty), unit: m.unit || '', unitPrice: m.price || 0,
+      portalCode: String(m.code || ''), sheetCode: String(m.code || ''), vendor: 'toyo', caseOnly: !!m.caseOnly, casePieces: m.casePieces || 0,
+      id: base ? String(base.id) : group + '_' + (m.code || it.product) };
+  });
+  const res = regItems.length ? _registerOrderedRows_(storeId, regItems, 'トーヨー 月初発注', _periodLabelJa_(periodLabel) + '分',
+    { groupId: group, rows: bases, skipLines: before.length > 0 }) : { rows: 0, ids: [] };
+  // 前に登録したのに今回は外した品: 新しく作った行は消し、依頼の行は依頼に戻す
+  const keep = new Set((res.ids || []).map(String));
+  const dropped = before.filter(r => !keep.has(String(r.id)));
+  const del = dropped.filter(r => String(r.id).indexOf(group + '_') === 0).map(r => String(r.id));
+  const back = dropped.filter(r => String(r.id).indexOf(group + '_') !== 0)
+    .map(r => Object.assign({}, r, { order_date: '', is_new: true, note: stripTag(r.note) }));
+  if (back.length) upsertOrderRows(storeId, back);
+  if (del.length) deleteOrderRows(del);
+  // 見送り: 依頼の行は理由つきで否認（パートナーの画面に「否認されました。備考を確認してください。」）
+  const denied = [];
+  (skips || []).filter(x => x && x.product).forEach(x => {
+    const reason = String(x.reason || '').trim();
+    pending(x.product).filter(r => !keep.has(String(r.id))).forEach(r => {
+      const add = '【否認理由】' + (reason || '今回の月初発注では見送りました。');
+      denied.push(Object.assign({}, r, { denied: true, is_new: true, note: r.note ? r.note + '\n' + add : add }));
+    });
+  });
+  if (denied.length) upsertOrderRows(storeId, denied);
+  // 記録（見送りの理由・登録した日）。100日より古い月は消す
+  try {
+    const all = _settingJson_(TOYO_MONTHLY_LOG_KEY, {});
+    const cut = Utilities.formatDate(new Date(Date.now() - 100 * 86400000), 'Asia/Tokyo', 'yyyy-MM');
+    Object.keys(all).forEach(k => { const m = k.match(/_(\d{4}-\d{2})$/); if (m && m[1] < cut) delete all[k]; });
+    all[storeId + '_' + periodLabel] = { at: new Date().toISOString(), items: valid.map(it => ({ product: it.product, qty: Number(it.qty) })),
+      skips: (skips || []).filter(x => x && x.product).map(x => ({ product: x.product, reason: String(x.reason || '') })) };
+    saveSetting(TOYO_MONTHLY_LOG_KEY, JSON.stringify(all));
+  } catch (e) { console.error('toyo_monthly_log の保存に失敗:', e.message); }
+  _pingOrdersUpdated_('toyo-monthly');
+  let plan = null;
+  try { plan = _toyoPlanForStore_(storeId, periodLabel, getOrders()); } catch (e) { console.error('登録後の発注案:', e.message); }
+  return { ok: true, rows: res.rows || 0, ids: res.ids || [], deleted: del.length, reverted: back.length, denied: denied.map(r => r.product), plan };
+}
+
+// ===== 届いていない発注を月初発注から差し引く（2026-10-29 塩川さん） =====
+// 現場は発注依頼を出したことを忘れて棚卸を出すので、依頼中・発注済みでまだ「納品済み」になっていない品は
+// 期末在庫に足してから基準値と比べる（基準値 −（期末在庫 ＋ 届いていない分））。二重に頼まないように。
+// 対象は直近 ON_ORDER_RECENT_DAYS 日以内に依頼・発注した行だけ。それより古い行は、届いたのに納品済みを
+// 押し忘れているとみなす（期末在庫に入っているはずなので、足すと二重に数えて発注が足りなくなる）。
+// その月の月初発注そのもの（group_id = monthly_<支店>_<月>）は、作り直すたびに自分を差し引かないよう除く。否認は除く
+const ON_ORDER_RECENT_DAYS = 14;
+// orders: 何店ぶんも続けて呼ぶとき用に、読み済みの getOrders() を渡せる
+function _onOrderPieces_(storeId, periodLabel, orders) {
+  const meta = _productMeta_();
+  const since = Utilities.formatDate(new Date(Date.now() - ON_ORDER_RECENT_DAYS * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const out = {};
+  (orders || getOrders()).forEach(r => {
+    if (String(r.store_id) !== String(storeId) || !r.product || r.denied) return;
+    if (/^monthly_/.test(String(r.group_id || '')) && String(r.group_id).endsWith('_' + periodLabel)) return;
+    if (String(r.note || '').indexOf(_toyoMonthlyTag_(periodLabel)) >= 0) return;   // トーヨーの月初で発注済みにした依頼の行
+    const d = r.order_date || r.request_date || '';
+    if (!d || d < since) return;
+    const info = meta[r.product] || {};
+    const useActual = r.actual_qty !== null && r.actual_qty !== undefined;
+    const n = Number(useActual ? r.actual_qty : r.qty);
+    if (!(n > 0)) return;
+    const mode = useActual ? (r.actual_unit_mode || (info.caseOnly ? 'case' : 'piece')) : (info.caseOnly ? 'case' : (r.unit_mode || 'piece'));
+    const cp = info.casePieces || Number((String(r.case_unit || '').match(/\d+/) || [])[0]) || 0;
+    if (mode === 'case' && !cp) return;   // 個数に直せない行は数えない(誤った数で減らさない)
+    const pieces = mode === 'case' ? n * cp : n;
+    const o = out[r.product] || (out[r.product] = { pieces: 0, rows: [] });
+    o.pieces += pieces;
+    o.rows.push({ id: String(r.id), date: d, pieces, status: r.order_date ? '発注済み' : '依頼中' });
+  });
+  return out;
 }
 
 // 1店舗分の発注数。submitted=false はその月の棚卸がまだ出ていない
@@ -4650,6 +7044,8 @@ function _storeReorderItems_(storeId, periodLabel) {
   const idx = {};
   INVENTORY_COLS.forEach((c, i) => { idx[c] = i; });
   const meta = _productMeta_();
+  const onOrder = _onOrderPieces_(storeId, periodLabel);
+  const cover = _reorderCover_(periodLabel, storeId);
   const raw = [];
   let submitted = false;
   for (let i = 1; i < data.length; i++) {
@@ -4663,10 +7059,16 @@ function _storeReorderItems_(storeId, periodLabel) {
     if (endStock === '' || endStock === null) continue;
     const info = meta[r[idx.product]] || {};
     if (APEX_ORDER_VENDORS.indexOf(info.vendor || '') < 0) continue;
-    raw.push({ code, product: r[idx.product], target: Number(targets[code]), endStock: Number(endStock),
+    // endStock は「期末在庫＋届いていない分」。数えた在庫は counted、差し引いた分は onOrder
+    const oo = (onOrder[r[idx.product]] || {}).pieces || 0;
+    const baseTarget = Number(targets[code]);
+    const target = cover ? Math.ceil(baseTarget * cover.months * 30 / 35) : baseTarget;   // 休業前のまとめ発注（_reorderCover_）
+    raw.push({ code, product: r[idx.product], target, baseTarget, endStock: Number(endStock) + oo,
+      counted: Number(endStock), onOrder: oo,
       vendor: info.vendor || '', casePieces: info.casePieces || null, stockCapCases: info.stockCapCases || null });
   }
-  return { submitted, items: _applyReorderRounding_(raw) };
+  const items = _applyReorderRounding_(raw, { cover: !!cover });
+  return { submitted, items, held: items.held || [], onOrder: raw.filter(it => it.onOrder > 0), cover, checked: raw };
 }
 
 // 発注数は単位を必ず明記する(数字だけだとケース注文の商品で先方がケース数と読み、何十倍も
@@ -4721,14 +7123,31 @@ function _amazonUrlMap_() {
 // 「発注した」が押されると Bot がこのポータルの markAmazonOrdered を呼んで Amazon の品を発注済みにする。
 // 「否認する」→理由の返信で markAmazonDenied（理由は備考に入る）。
 // スクリプト プロパティ: GBP_PHOTO_BOT_URL（Bot のウェブアプリ URL）、GBP_PHOTO_BOT_API_KEY（Bot の API_KEY と同じ値）
-function _withAmazonOrderNotify_(result, storeId, rows) {
+// opts.dedupe: 店の画面からの保存のとき。同じ品・同じ数の依頼の通知を6時間以内にもう送っていれば送らない
+// （2026-10-29 高畑: 「依頼する」→「取り消す」→「依頼する」で同じ依頼の通知が2通来た）。中身が変わっていれば送る
+// 依頼の行の数と単位（通知・Bot の返事用）。ケースの数が整数でないとき（発注書の袋数をマスタの入り数で割った 0.8ケース など）は、
+// 小数のケースは分かりにくいので袋・個の数で返す（2026-11-18 塩川さん）。meta は _productMeta_()
+function _orderQtyParts_(r, meta) {
+  const m = (meta || {})[r.product] || {};
+  const isCase = r.unit_mode === 'case' || !!m.caseOnly;
+  const n = Number(r.qty);
+  if (isCase && r.qty !== '' && r.qty != null && !isNaN(n) && !Number.isInteger(n)) {
+    const cp = Number(m.casePieces) || Number((String(r.case_unit || '').match(/\d+/) || [0])[0]) || 0;
+    if (cp) return { qty: Math.round(n * cp), unit: String(r.unit || '個') };
+  }
+  return { qty: r.qty, unit: isCase ? 'ケース' : String(r.unit || '') };
+}
+function _orderQtyText_(r, meta) { const q = _orderQtyParts_(r, meta); return (q.qty == null ? '' : q.qty) + q.unit; }
+
+function _withAmazonOrderNotify_(result, storeId, rows, opts) {
   try {
     const urls = _amazonUrlMap_();
     const meta = _productMeta_();   // ケースのみの品は unit_mode がバラのままでもケース（ポータルの画面と同じ扱い）
     const items = (rows || []).filter(r => r && r.product &&
       (r.is_new === true || String(r.is_new) === 'TRUE') && !(r.denied === true || String(r.denied) === 'TRUE'))
-      .map(r => ({ id: String(r.id), label: String(r.label || r.product), qty: r.qty,
-        unit: r.unit_mode === 'case' || (meta[r.product] || {}).caseOnly ? 'ケース' : String(r.unit || ''), url: urls[r.product] || '',
+      .map(r => ({ id: String(r.id), label: String(r.label || r.product), qty: (r.qty === '' || r.qty == null) ? '?' : _orderQtyParts_(r, meta).qty,   // 数が空の依頼は ? と出す（2026-10-24）
+        unit: _orderQtyParts_(r, meta).unit, url: urls[r.product] || '',
+        vendor: (meta[r.product] || {}).vendor || '',
         // 「その他」は中身が備考欄に書かれるので、通知にも備考を載せる（2026-10-17 塩川さん。例: その他 ×1（パイプユニッシュ））
         note: r.product === 'その他' ? String(r.note || '').trim() : '' }));
     // 「その他」の備考から Amazon のボタンを作る（2026-10-17）: 商品一覧の品に当たればその商品ページ、当たらなければ Amazon の検索画面
@@ -4736,9 +7155,20 @@ function _withAmazonOrderNotify_(result, storeId, rows) {
     // トーヨーの品は「トーベンのカートに入れる」リンクを付ける（2026-10-16。依頼の品＋無料メンテナンスだけ）
     const ids = items.map(it => it.id);
     const toyo = _toyoCartForRows_(storeId, (rows || []).filter(r => r && ids.indexOf(String(r.id)) >= 0));
-    if (items.length) result._notify = { type: 'amazonOrderNew', storeId: String(storeId), items, toyo };
+    if (items.length && opts && opts.dedupe && _orderNotifySent_(storeId, items)) return result;
+    if (items.length) result._notify = { type: 'amazonOrderNew', storeId: String(storeId), items, toyo, batch: !!(opts && opts.dedupe) };
   } catch (e) { console.error('_withAmazonOrderNotify_ error:', e.message); }
   return result;
+}
+
+// 同じ店・同じ品（行）・同じ数の通知を6時間以内に送っていれば true。送っていなければ覚えて false
+function _orderNotifySent_(storeId, items) {
+  const sig = String(storeId) + '|' + items.map(it => it.id + ':' + it.qty + ':' + it.unit).sort().join(',');
+  const key = 'ORDER_NOTIFY_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, sig, Utilities.Charset.UTF_8));
+  const cache = CacheService.getScriptCache();
+  if (cache.get(key)) return true;
+  cache.put(key, '1', 6 * 60 * 60);
+  return false;
 }
 
 function _amazonUrlForNote_(storeId, note, urls) {
@@ -4764,13 +7194,127 @@ function sendBugReportToOwnerBot_(message) {
   if (!out.ok) console.warn('バグ報告の塩川用Bot通知が受け取られませんでした(Bot側が未対応の可能性) ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 120));
 }
 
+// バグ報告の自動調査(2026-10-18): 新しい報告が届いたら GitHub Actions(.github/workflows/bug-report-triage.yml)を
+// repository_dispatch で起動する。Actions が「受け付けました」の返信・対応中への変更・Claude による調査を行い、
+// 結果を notifyOwnerBugTriage で塩川用Botへ送る。スクリプト プロパティ GITHUB_DISPATCH_TOKEN(このリポジトリの
+// Contents に書き込める fine-grained トークン)が無ければ起動しない(報告の受け付け・通知は今まで通り)
+function dispatchBugTriage_(no) {
+  const token = PropertiesService.getScriptProperties().getProperty('GITHUB_DISPATCH_TOKEN');
+  if (!token) { console.warn('バグ報告の自動調査: GITHUB_DISPATCH_TOKEN が未設定のため起動しません'); return; }
+  const res = UrlFetchApp.fetch('https://api.github.com/repos/selfcafe/internal-web-system/dispatches', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
+    payload: JSON.stringify({ event_type: 'bug-report', client_payload: { no: String(no) } })
+  });
+  if (res.getResponseCode() !== 204) console.warn('バグ報告の自動調査の起動に失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+}
+// doGet/doPost の【システムエラー】通知(2026-10-19〜): 佐藤テストBotではなく塩川用Botへ送る(管理を塩川さんに移したため)。
+// Bot側の窓口はバグ報告と同じ action 'bugReport'(文字だけ送れる窓口がこれしか無いため)。
+// 同じ文面は10分に1回だけ送る(2026-10-18 17:14、同時呼び出し上限で同じエラーが1秒に10件出て、10件とも送ろうとした)。
+function sendSystemErrorToOwner_(message) {
+  const cache = CacheService.getScriptCache();
+  const dedupKey = 'syserr_' + Utilities.base64EncodeWebSafe(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, message, Utilities.Charset.UTF_8));
+  if (cache.get(dedupKey)) return;
+  cache.put(dedupKey, '1', 600);
+  sendBugReportToOwnerBot_(message);
+}
+// 自動調査の結果を塩川用Botへ送る(Actions からスクリプトの鍵付きで呼ぶ。管理者・スクリプト以外は doPost で断る)
+function notifyOwnerBugTriage(text) {
+  if (!text) return { error: '本文がありません' };
+  sendBugReportToOwnerBot_(String(text).slice(0, 2000));
+  return { ok: true };
+}
+
+// 店の発注依頼の通知をまとめる(2026-11-12 塩川さん「LINE で来る発注依頼が商品ごとになる」)。
+// 店は品を1つ入れて「依頼」→次の品を入れて「依頼」…と押すことが多く(11月の初め12日で9回、天満・名駅西は4通ずつ)、
+// 押すたびに通知が1通・アペックスの発注書の下書きが1つできていた。そこで、店の画面からの依頼はすぐ送らずに品の id を控え、
+// 同じ店から ORDER_NOTIFY_QUIET_MS のあいだ次の依頼が来なければ(最初の依頼から ORDER_NOTIFY_MAX_MS たてば続いていても)
+// 控えた品をまとめて1通送る(アペックスの下書きも1つ)。送るときに行を読み直すので、その間に取り消した・否認した・発注した品は送らない。
+// 控えはスクリプト プロパティ1個(ORDER_NOTIFY_QUEUE、店ごとの id の一覧)。送るのは1回だけのトリガー(flushOrderNotifyQueue)
+const ORDER_NOTIFY_QUEUE_KEY = 'ORDER_NOTIFY_QUEUE';
+// 3分・10分で始めたが、2026-11-13 布袋は品を選ぶのに約6分ずつかかり、4通に分かれた(1:02〜1:21)。10分・30分に延ばす
+const ORDER_NOTIFY_QUIET_MS = 10 * 60 * 1000;
+const ORDER_NOTIFY_MAX_MS = 30 * 60 * 1000;
+// 控え(ORDER_NOTIFY_QUEUE)を書き換え、同じロックの中でトリガーも作り直す(次に待ち終わる店に合わせて1つだけ。
+// 控えが空ならトリガーは消す)。毎回作り直すので、一度動いて残ったトリガーで止まることはない
+function _orderNotifyQueueEdit_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('ロックが取れません');
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let q = {};
+    try { q = JSON.parse(props.getProperty(ORDER_NOTIFY_QUEUE_KEY) || '{}') || {}; } catch (e) { q = {}; }
+    const now = Date.now();
+    const out = fn(q, now);
+    const sids = Object.keys(q);
+    if (sids.length) props.setProperty(ORDER_NOTIFY_QUEUE_KEY, JSON.stringify(q));
+    else props.deleteProperty(ORDER_NOTIFY_QUEUE_KEY);
+    ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'flushOrderNotifyQueue').forEach(t => ScriptApp.deleteTrigger(t));
+    if (sids.length) {
+      const wait = Math.min.apply(null, sids.map(s => _orderNotifyDueAt_(q[s]) - now));
+      ScriptApp.newTrigger('flushOrderNotifyQueue').timeBased().after(Math.max(60 * 1000, wait + 20 * 1000)).create();
+    }
+    return out;
+  } finally { lock.releaseLock(); }
+}
+function _orderNotifyDueAt_(e) { return Math.min((e.last || 0) + ORDER_NOTIFY_QUIET_MS, (e.first || 0) + ORDER_NOTIFY_MAX_MS); }
+function _queueOrderNotify_(n) {
+  try {
+    _orderNotifyQueueEdit_((q, now) => {
+      const e = q[n.storeId] || { ids: [], first: now };
+      n.items.forEach(it => { if (e.ids.indexOf(String(it.id)) < 0) e.ids.push(String(it.id)); });
+      e.last = now;
+      q[n.storeId] = e;
+    });
+  } catch (e) {
+    // 控えられない・トリガーを作れないときは、今までどおりすぐ送る(通知が来ないよりよい)
+    console.error('発注依頼の通知をまとめられませんでした。すぐ送ります: ' + e.message);
+    sendAmazonOrderToBot_(n.storeId, n.items, n.toyo);
+  }
+}
+// トリガーから: 待ち終わった店の依頼をまとめて送る。まだ待つ店は控えに残し、次のトリガーは _orderNotifyQueueEdit_ が作る
+function flushOrderNotifyQueue() {
+  const due = _orderNotifyQueueEdit_((q, now) => {
+    const out = {};
+    Object.keys(q).forEach(sid => { if (_orderNotifyDueAt_(q[sid]) - now <= 15 * 1000) { out[sid] = q[sid].ids || []; delete q[sid]; } });
+    return out;
+  });
+  const sids = Object.keys(due);
+  if (!sids.length) return { ok: true, sent: 0 };
+  const isTrue = v => v === true || String(v) === 'TRUE';
+  const all = getOrders();
+  let sent = 0;
+  sids.forEach(sid => {
+    try {
+      const ids = due[sid].map(String);
+      const rows = all.filter(r => String(r.store_id) === String(sid) && ids.indexOf(String(r.id)) >= 0 &&
+        isTrue(r.is_new) && !isTrue(r.denied) && !_dateStr(r.order_date));
+      const n = _withAmazonOrderNotify_({}, sid, rows)._notify;
+      if (n) { sendAmazonOrderToBot_(n.storeId, n.items, n.toyo); sent++; }
+    } catch (e) { console.error('発注依頼の通知(まとめ)の送信に失敗 ' + sid + ': ' + e.message); }
+  });
+  return { ok: true, sent };
+}
+
 function sendAmazonOrderToBot_(storeId, items, toyo) {
   const props = PropertiesService.getScriptProperties();
   const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
   if (!url || !apiKey) { console.warn('Amazon通知: GBP_PHOTO_BOT_URL / GBP_PHOTO_BOT_API_KEY が未設定のため送りません'); return; }
   items = items.map(it => Object.assign({}, it, { url: it.url ? _amazonUrl_(it.url) : '' }));   // 短縮URLの展開は通信があるのでロックの外で
+  // ポータル（パートナーの画面）から来たアペックスの品は、ここで発注書と Gmail 下書きを作る（2026-10-24 塩川さん「そのまま発注できるように」）。
+  // Bot から登録した品（備考「LINE WORKS の連絡から本部が登録」）は createOrderRequest で作り済みなので除く。結果の1行は Bot が通知のアペックス欄に出す
+  let apexNote = '';
+  try {
+    const apexIds = items.filter(it => APEX_ORDER_VENDORS.indexOf(it.vendor || '') >= 0).map(it => String(it.id));
+    if (apexIds.length) {
+      const apexRows = getOrders().filter(r => apexIds.indexOf(String(r.id)) >= 0 && !_dateStr(r.order_date) &&
+        !/LINE WORKS の連絡から本部が登録/.test(String(r.note || '')));
+      if (apexRows.length) apexNote = _apexDraftForOrderRows_(storeId, apexRows) || '';
+    }
+  } catch (e) { apexNote = '【アペックス】発注メールの下書きを作れませんでした（' + e.message + '）。PC から作ってください'; }
   const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    payload: JSON.stringify({ action: 'amazonOrder', apiKey, storeId, store: _storeNames_()[storeId] || storeId, items, toyo: toyo || null }) });
+    payload: JSON.stringify({ action: 'amazonOrder', apiKey, storeId, store: (_storeNames_()[storeId] || storeId) + (_isFcStore_(storeId) ? '（FC）' : ''), items, toyo: toyo || null, apexNote }) });
   let out = {};
   try { out = JSON.parse(res.getContentText()); } catch (e) {}
   if (!out.ok) throw new Error('Amazon通知の送信失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
@@ -4792,7 +7336,7 @@ function markAmazonOrdered(apiKey, ids) {
 // 管理画面と同じく、発注日が入っている行は否認しない
 function markAmazonDenied(apiKey, ids, reason) {
   const add = String(reason || '').trim() ? '【否認理由】' + String(reason).trim() : '';
-  return _updateAmazonRows_(apiKey, ids, (sheet, rowNum, r, ix) => {
+  const out = _updateAmazonRows_(apiKey, ids, (sheet, rowNum, r, ix) => {
     if (_dateStr(r[ix('order_date')])) return '（発注日が入っているため否認できません）';
     sheet.getRange(rowNum, ix('denied') + 1).setValue(true);
     sheet.getRange(rowNum, ix('is_new') + 1).setValue(true);
@@ -4801,6 +7345,64 @@ function markAmazonDenied(apiKey, ids, reason) {
       sheet.getRange(rowNum, ix('note') + 1).setValue(note ? note + '\n' + add : add);
     }
   });
+  if (out.ok && out.marked.length) out.apexDraftNotes = _cleanupDeniedApexDrafts_(ids);   // Bot の返事に出す
+  return out;
+}
+
+// 否認したアペックスの品の発注メールの下書きを片づける（2026-11-03 塩川さん。否認しても下書きが残り、送ってよいか迷った:
+// 11/3 南森町のフィルター（月初で発注済み）・梅田のロースト（取り扱い終了））。
+// 行の備考にある発注書 PDF の名前（_registerOrderedRows_ が「…（PDF名）」で入れる）で、同じ発注書の行を集める。
+//  ・全部が否認なら: 添付名が同じ Gmail の下書きを消し、PDF と写し（APEX_BOT_DRAFT_* に残っていれば）をゴミ箱へ
+//  ・否認していない品が残っていれば: 下書きは触らず、否認した品が入ったままだと返す（人が直して送る）
+// 下書きが無い（送った・消した）ときは何もしない。失敗しても否認は止めない。返り値は知らせる文の配列
+function _cleanupDeniedApexDrafts_(ids) {
+  try {
+    const want = new Set((ids || []).map(String));
+    const sheet = getSheet(SHEET_ORDERS);
+    if (!want.size || sheet.getLastRow() <= 1) return [];
+    const data = sheet.getDataRange().getValues().slice(1);
+    const h = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0], ix = c => h.indexOf(c);
+    const isTrue = v => v === true || String(v) === 'TRUE';
+    const PDF_RE = /\d{4}-\d{2}-\d{2}_[^\n／]*?\.pdf/g;
+    const docs = new Set();
+    data.forEach(r => {
+      if (want.has(String(r[ix('id')])) && isTrue(r[ix('denied')])) (String(r[ix('note')]).match(PDF_RE) || []).forEach(n => docs.add(n));
+    });
+    if (!docs.size) return [];
+    const names = _storeNames_();
+    const label = r => (names[r[ix('store_id')]] || r[ix('store_id')]) + ' ' + (r[ix('label')] || r[ix('product')]);
+    const drafts = GmailApp.getDrafts().filter(d => /発注/.test(d.getMessage().getSubject()));
+    const props = PropertiesService.getScriptProperties();
+    const msgs = [];
+    docs.forEach(doc => {
+      const draft = drafts.find(d => d.getMessage().getAttachments().some(a => a.getName() === doc));
+      if (!draft) return;
+      const subject = draft.getMessage().getSubject();
+      const rows = data.filter(r => String(r[ix('note')]).indexOf(doc) >= 0);
+      const denied = rows.filter(r => isTrue(r[ix('denied')]));
+      if (denied.length < rows.length) {
+        msgs.push('⚠ 否認した品（' + denied.map(label).join('、') + '）が発注メールの下書きに入ったままです。直してから送ってください\n件名: ' + subject);
+        return;
+      }
+      const draftId = draft.getId();
+      draft.deleteDraft();
+      const trashed = [];
+      const pdfs = DriveApp.getFilesByName(doc);
+      while (pdfs.hasNext()) { const f = pdfs.next(); if (f.getMimeType() === MimeType.PDF) { f.setTrashed(true); trashed.push('PDF'); } }
+      Object.keys(props.getProperties()).filter(k => k.indexOf('APEX_BOT_DRAFT_') === 0).forEach(k => {
+        let p = null;
+        try { p = JSON.parse(props.getProperty(k) || 'null'); } catch (e) { p = null; }
+        if (!p || p.draftId !== draftId || !p.sheetId) return;
+        try { DriveApp.getFileById(p.sheetId).setTrashed(true); trashed.push('発注書の写し'); } catch (e) {}
+      });
+      msgs.push('否認したので発注メールの下書きを消しました（' + denied.map(label).join('、') + '）\n件名: ' + subject +
+        (trashed.length ? '\n' + trashed.join('・') + 'はゴミ箱へ移しました' : ''));
+    });
+    return msgs;
+  } catch (e) {
+    console.error('_cleanupDeniedApexDrafts_ error:', e.message);
+    return ['発注メールの下書きを片づけられませんでした（' + e.message + '）。Gmail の下書きを確かめてください'];
+  }
 }
 
 // 新着（未対応）の行だけ apply する。apply が文字列を返したら処理せず already に理由付きで入れる
@@ -4898,9 +7500,25 @@ const ORDER_TEXT_ALIASES = {
   '㋣断熱発泡カップ（9オンス）': ['Mカップ', 'カップM', 'Mサイズカップ', '9オンスカップ'],
   '㋣カップ（12オンス）': ['Lカップ', 'カップL', 'Lサイズカップ', '12オンスカップ'],
   // 2026-10-16 「岐阜北方 ブレンドA 8袋」が「ブレンド」で A・B を決められなかった
-  '㋣ミル挽き珈琲　ブレンドA': ['ブレンドA', 'Aブレンド', 'A豆', '豆A'],
-  '㋣ミル挽き珈琲　ブレンドB': ['ブレンドB', 'Bブレンド', 'B豆', '豆B'],
+  '㋣ミル挽き珈琲　ブレンドA': ['ブレンドA', 'Aブレンド', 'A豆', '豆A', 'コーヒーA', '珈琲A', 'コーヒー豆A'],   // コーヒーA は 2026-10-24 岐阜北方
+  '㋣ミル挽き珈琲　ブレンドB': ['ブレンドB', 'Bブレンド', 'B豆', '豆B', 'コーヒーB', '珈琲B', 'コーヒー豆B'],
+  '㋣なっちゃんオレンジBIB(2.5ガロン）': ['なっちゃん', 'なっちゃんオレンジ', 'オレンジジュース', 'オレンジ'],
+  // 2026-10-22 新守山「コーヒー豆1ケース」がミルク（コーヒーフレッシュ）になった
+  'ブレンド': ['コーヒー豆', '珈琲豆', 'コーヒーの豆', 'ブレンド豆', '豆'],
+  // 2026-10-23 「サニタリー」「トイレの黒いごみ袋」が読めなかった
+  'トイレ　消臭ポリ袋　黒色': ['サニタリー', 'サニタリー袋', 'サニタリーボックス', 'サニタリーボックスの袋', '黒いごみ袋', '黒いゴミ袋', '黒ごみ袋', '黒ゴミ袋',
+    '黒いビニール袋', 'トイレのごみ袋', 'トイレのゴミ袋', 'トイレの黒いごみ袋', 'トイレの黒いゴミ袋', 'トイレごみ袋', 'トイレゴミ袋', '汚物入れの袋', '汚物袋'],
+  // 2026-10-28 池下「カップ蓋１ケース」が「カップ」（Mカップの一部として飛ばされた）と「蓋」（1文字）に分かれて消えた、
+  // 「ブライト10袋」がアペックスのクリーミー（発注書の品名は ﾈｽﾚ ﾌﾞﾗｲﾄ ｸﾘｰﾐｰ）に当たらなかった
+  '9オンス カップ蓋（12オンスもOK）GLDH09BD': ['カップ蓋', 'カップのふた', 'カップのフタ', 'カップふた', 'カップフタ', 'Mカップ蓋', 'カップ蓋M', 'Lカップ蓋', '蓋', 'ふた', 'フタ', 'リッド'],
+  '㋣カップ蓋　リッド（9オンス/12オンスカップ対応）': ['カップ蓋', 'カップのふた', 'カップのフタ', 'カップふた', 'カップフタ', 'Mカップ蓋', 'カップ蓋M', 'Lカップ蓋', '蓋', 'ふた', 'フタ', 'リッド'],
+  // 蓋が2種類以上ある店（55D・CS3 など）では「カップ蓋」で決めずに聞き返す（同じ言い方を全部の蓋に入れておく）
+  '55D用カップM蓋（9オンス 飲み口付き）S-275-F': ['カップ蓋', 'カップのふた', 'カップのフタ', 'カップふた', 'カップフタ', '蓋', 'フタ', 'Mカップ蓋', 'カップ蓋M', 'Mカップのふた', 'Mカップのフタ', 'M蓋', 'Mふた'],
+  'CS3用カップL蓋（14オンス）SVT-311LF': ['カップ蓋', 'カップのふた', 'カップのフタ', 'カップふた', 'カップフタ', '蓋', 'フタ', 'Lカップ蓋', 'カップ蓋L', 'Lカップのふた', 'Lカップのフタ', 'L蓋', 'Lふた'],
+  'クリーミー': ['ブライト', 'ブライトクリーミー', 'ネスレブライト', 'ネスレクリーミー'],
 };
+// 商品名の一部としては照合しない、ありふれた言葉（「コーヒー」→ コーヒーフレッシュ になった。2026-10-22）。言い方とぴったり同じときは当たる
+const ORDER_TEXT_GENERIC = ['コーヒー', '珈琲', 'ケース', 'ドリンク', 'セルフカフェ'];
 
 function _normJa_(s) { return String(s || '').normalize('NFKC').replace(/[\s　]/g, '').toLowerCase(); }
 
@@ -4965,7 +7583,14 @@ function _findStoreInText_(body) {
 function _orderableProducts_(storeId) {
   const all = _settingJson_('all_products', []);
   const excluded = storeId ? (_settingJson_('store_product_cfg', {}) || {})[storeId] || [] : [];
-  return (Array.isArray(all) ? all : []).filter(p => p && p.name && p.name !== 'その他' && excluded.indexOf(p.name) < 0);
+  // 全店でアイス(販売品のレディーボーデン各種)の扱いをやめた(2026-10-28)。index.html の isOrderStoppedProduct と同じ条件
+  // 2026-11-26: ロースト(アペックスの Wロースト)も全店で取り扱い終了
+  return (Array.isArray(all) ? all : []).filter(p => p && p.name && p.name !== 'その他' && excluded.indexOf(p.name) < 0
+    && !_isOrderStoppedProduct_(p));
+}
+// 発注の候補から外す商品（index.html の isOrderStoppedProduct と同じ条件）。棚卸・チェックシートには残す
+function _isOrderStoppedProduct_(p) {
+  return !!p && ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト'));
 }
 
 // 連絡文に出てくる商品を探す。カタカナ・漢字・英数字のかたまりごとに、商品名・表示名・ORDER_TEXT_ALIASES と照合する
@@ -4986,14 +7611,21 @@ function _matchProductsText_(storeId, body) {
     const names = Array.from(new Set(ps.map(p => p.name)));
     if (names.length > 1) { const ex = ps.filter(p => _normJa_(p.name) === k); if (ex.length) ps = ex; }
     if (Array.from(new Set(ps.map(p => p.name))).length === 1) { found[ps[0].name] = ps[0]; used.push(k); ends[ps[0].name] = text.indexOf(k) + k.length; }
-    else ambiguous.push({ word: k, candidates: names.slice(0, 5).map(n => (products.find(p => p.name === n) || {}).label || n) });
+    else { ambiguous.push({ word: k, candidates: names.slice(0, 5).map(n => (products.find(p => p.name === n) || {}).label || n) }); used.push(k); }   // 一部（「のふた」など）で2回聞かない
   });
   // 2) 残りは、カタカナ・漢字・英数字のかたまりごとに照合する（1 で決めた言葉の一部は飛ばす）
-  const runs = Array.from(new Set(text.match(/[ァ-ヶー]+|[一-龠々]+|[a-z0-9]+/g) || [])).filter(run => !used.some(u => u.indexOf(run) >= 0));
+  //    数と単位（「1ケース」「20袋」）は先に外す（2026-10-22: 「1ケース\nココア」が「ケースココア」になってココアが消え、
+  //    「20袋」の 20 が品番 SVT-420-2 に当たった）
+  // 空白を残した文から作る（2026-10-24 岐阜北方「ブライト　ダンボール1ケース」が「ブライトダンボール」になった）。ダンボール・段ボールも外す
+  const runText = String(body || '').normalize('NFKC').toLowerCase()
+    .replace(/(?:ダンボール|段ボール|だんぼーる)/g, ' ').replace(/\d+(?:ケース|cs|kg|キロ|箱|袋|個|本|枚|ロール|パック|つ)?/gi, ' ');
+  // ひらがなは3文字以上のかたまりだけ（「なっちゃん」。2026-10-24）
+  const runs = Array.from(new Set(runText.match(/[ァ-ヶー]+|[一-龠々]+|[a-z0-9]+|[ぁ-ゖー]{3,}/g) || [])).filter(run => !used.some(u => u.indexOf(run) >= 0));
   runs.forEach(run => {
+    const generic = ORDER_TEXT_GENERIC.indexOf(run) >= 0;
     const hits = products.filter(p => {
       const keys = [p.name, p.label].concat(ORDER_TEXT_ALIASES[p.name] || []).map(_normJa_).filter(Boolean);
-      return keys.some(k => k === run || (run.length >= 2 && (k.includes(run) || (k.length >= 2 && run.includes(k)))));
+      return keys.some(k => k === run || (!generic && run.length >= 2 && (k.includes(run) || (k.length >= 2 && run.includes(k)))));
     });
     const exact = hits.filter(p => [p.name, p.label].concat(ORDER_TEXT_ALIASES[p.name] || []).map(_normJa_).indexOf(run) >= 0);
     const pick = hits.length === 1 ? hits : exact.length === 1 ? exact : [];
@@ -5007,17 +7639,29 @@ function _matchProductsText_(storeId, body) {
   // 品名のすぐ後ろの数（「ブレンドA 8袋」「ココア×3」「カップM 2ケース」）。「残り5本」のように間に言葉があるものは読まない（残りの数）
   const qtys = {};
   Object.keys(ends).forEach(n => {
-    const q = text.slice(ends[n]).match(/^[×x*:=＝・\-]*(\d+)(ケース|cs|kg|キロ|箱|袋|個|本|枚|ロール|パック|つ)?/i);
-    if (q && Number(q[1]) > 0) qtys[n] = { n: Number(q[1]), unit: (q[2] || '').toLowerCase() };
+    // 「抹茶の発注数を1ケースに変更」「ココアは2ケース」のように、品名と数の間の「の発注数を」「は」なども読む
+    // (2026-11-16 原: 数を読めずに 1袋 で確認が出た)。「残り」などほかの言葉が入るものは今までどおり読まない
+    const q = text.slice(ends[n]).match(/^(?:の)?(?:発注数|発注の数|注文数|発注|数量|個数|数)?(?:を|は|が|も)?[×x*:=＝・\-]*(ダンボール|段ボール)?(\d+)(ケース|cs|kg|キロ|箱|袋|個|本|枚|ロール|パック|つ)?/i);
+    if (q && Number(q[2]) > 0) qtys[n] = { n: Number(q[2]), unit: (q[3] || '').toLowerCase(), danbo: !!q[1] };
   });
   return { items: Object.keys(found).map(n => found[n]), ambiguous, qtys };
 }
 
 // 連絡文の数を、ポータルの依頼の数と単位（バラ／ケース）にする（2026-10-16）。数が書いていなければ今までどおり 1（ケースのみの品は1ケース）
+// トーヨーの品の「ダンボール1ケース」は12袋（2026-10-24 塩川さん決定。Bカートには入り数の表示が無い。
+// 例: ブライト・ココア ダンボール1ケース＝12袋、ブレンドA ダンボール2ケース＝24袋＝6kg）。「ダンボール」の付かない「ケース」は今までどおり
+const TOYO_DANBO_BAGS = 12;
+
 function _orderItemFromText_(p, q) {
   const cu = Number((String(p.caseUnit || '').match(/\d+/) || [0])[0]) || 0;
-  if (!q) return p.caseOnly && cu ? _orderItemOut_(p, 1, 'case') : _orderItemOut_(p, 1, 'piece');
+  // 数が書いていないときは、ケースのある アペックスの品も 1ケース にする(2026-11-16 塩川さん「1袋はしない約束」。
+  // ポータルの画面でも「バラ 1」は1ケースにするか聞いている)。数は確認画面で「品名 3」のように直せる
+  if (!q) return cu && (p.caseOnly || APEX_ORDER_VENDORS.indexOf(p.vendor || '') >= 0) ? _orderItemOut_(p, 1, 'case') : _orderItemOut_(p, 1, 'piece');
   const n = q.n, u = q.unit;
+  if (q.danbo && p.vendor === 'toyo' && !/本|個|箱/.test(String(p.unit || ''))) {   // 袋の品だけ（カップ・なっちゃんは今までどおりケース）
+    const bags = n * TOYO_DANBO_BAGS;
+    return p.caseOnly && cu ? _orderItemOut_(p, Math.ceil(bags / cu), 'case') : _orderItemOut_(p, bags, 'piece');
+  }
   if ((u === 'ケース' || u === 'cs') && cu) return _orderItemOut_(p, n, 'case');
   if ((u === 'kg' || u === 'キロ') && cu === 4) return p.caseOnly ? _orderItemOut_(p, n, 'case') : _orderItemOut_(p, n * 4, 'piece');   // 豆 1kg＝4袋＝1ケース
   if (p.caseOnly && cu) return _orderItemOut_(p, u ? Math.max(1, Math.ceil(n / cu)) : n, 'case');   // ケースのみ: 単位なしはケース、袋・本などはケースに切り上げ
@@ -5040,8 +7684,43 @@ function previewOrderText(apiKey, storeText, body) {
     return { ok: true, store: null, storeCandidates: store.candidates || [], productCount: m0.items.length + m0.ambiguous.length };
   }
   const m = _matchProductsText_(store.id, body);
+  const items = m.items.map(p => _orderItemFromText_(p, m.qtys[p.name]));
+  // まだ発注していない依頼中の品は、登録すると数を直す(createOrderRequest)。確認画面でそれと分かるよう、単位の後ろに今の数を出す
+  // (2026-11-16 原「抹茶の発注数を1ケースに変更」が新しい依頼のように見えた)。Bot は unitText をそのまま表示する
+  try {
+    const meta = _productMeta_();
+    const pend = getOrders().filter(r => r.store_id === store.id && (r.is_new === true || String(r.is_new) === 'TRUE') &&
+      !(r.denied === true || String(r.denied) === 'TRUE') && !_dateStr(r.order_date));
+    items.forEach(it => {
+      const same = pend.filter(r => r.product === it.product);
+      if (same.length !== 1) return;
+      const r = same[0], isCase = r.unit_mode === 'case' || !!(meta[r.product] || {}).caseOnly;
+      const now = _orderQtyText_(r, meta);
+      it.unitText += (Number(r.qty) === Number(it.qty) && isCase === (it.unitMode === 'case')) ? '（依頼中と同じ）' : '（依頼中の ' + now + ' から変更）';
+    });
+  } catch (e) { console.error('previewOrderText 依頼中の品の確認に失敗: ' + e.message); }
   return { ok: true, store: { id: store.id, name: store.name }, ambiguous: m.ambiguous,
-    items: m.items.map(p => _orderItemFromText_(p, m.qtys[p.name])) };
+    items, unread: _unreadLines_(store.id, body, store.name) };
+}
+
+// 連絡文の行のうち、どの商品にも当たらなかった行（店名だけの行は除く。2026-10-22 新守山の「コーヒー豆1ケース」が黙って消えた対策）
+function _unreadLines_(storeId, body, storeName) {
+  const sn = _normJa_(storeName).replace(/^セルフカフェ/, '').replace(/店$/, '');
+  const lines = String(body || '').split(/\n/).map(l => l.trim().replace(/^[・\-*●○◯]+\s*/, '')).filter(Boolean);
+  if (lines.length < 2) return [];   // 1行の文は行ごとに分けられないので出さない
+  // 行だけで読むと当たっても、文全体では消えることがある（2026-10-28 池下「カップ蓋１ケース」: 行だけなら「カップ」で候補が出るが、
+  // 文全体では「Mカップ」の一部として飛ばされた）。文全体の結果に残った品・候補の言葉が無い行も「読めなかった」に出す
+  const all = _matchProductsText_(storeId, body);
+  const kept = new Set(all.items.map(p => p.name));
+  const keptWords = new Set(all.ambiguous.map(a => a.word));
+  return lines.filter(l => {
+    const n = _normJa_(l).replace(/^セルフカフェ/, '').replace(/店$/, '');
+    if (!n || /^[\d\s]+$/.test(n)) return false;
+    if (sn && (sn.indexOf(n) >= 0 || (n.indexOf(sn) >= 0 && !/\d/.test(n)))) return false;   // 店名の行（「天満店です」）
+    if (/(お疲れ|おつかれ|お願い|よろしく|宜しく|ありがと|失礼|発注|以上|です|ます)$/.test(n) && !/\d/.test(n)) return false;   // あいさつ・締めの行
+    const m = _matchProductsText_(storeId, l);
+    return !m.items.some(p => kept.has(p.name)) && !m.ambiguous.some(a => keptWords.has(a.word));
+  }).slice(0, 10);
 }
 
 // 確認用（読むだけ、2026-10-15）: Bot と同じ読み取りの結果を返す。?action=debugOrderText&storeText=&body=...
@@ -5050,7 +7729,7 @@ function debugOrderText(storeText, body) {
   if (!store.id) return { ok: true, store: null, storeCandidates: store.candidates || [] };
   const m = _matchProductsText_(store.id, body);
   return { ok: true, store: store, items: m.items.map(p => { const o = _orderItemFromText_(p, m.qtys[p.name]); return p.name + ' ×' + o.qty + o.unitText; }),
-    ambiguous: m.ambiguous, orderable: _orderableProducts_(store.id).length };
+    ambiguous: m.ambiguous, unread: _unreadLines_(store.id, body, store.name), orderable: _orderableProducts_(store.id).length };
 }
 
 // ===== 品切れのときの代替品（2026-10-15） =====
@@ -5085,17 +7764,32 @@ function createOrderRequest(apiKey, storeId, items) {
   const resend = [];
   const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
   const groupId = Utilities.getUuid();
-  const rows = [], created = [], skipped = [];
+  const rows = [], created = [], skipped = [], fixedBot = [];
   (items || []).forEach(it => {
     const p = byName[it.product];
     const qty = Number(it.qty);
     if (!p || !(qty > 0)) { skipped.push((it.product || '?') + '（この店で頼めない品か、数が不正）'); return; }
+    const unitMode = it.unitMode === 'case' && p.caseUnit ? 'case' : (p.caseOnly && p.caseUnit ? 'case' : 'piece');
     if (pending.has(p.name)) {
+      // 依頼中の品で数が違うときは、連絡の数に直す（2026-10-29 心斎橋: ポータルの「ココア 1（バラ）」のあとに
+      // LINE で「ココア1ケース」と来たのに、「すでに依頼中」で飛ばして 1袋 の発注書のままだった）。まだ発注していない行が1つのときだけ
+      const same = pendingRows.filter(r => r.product === p.name);
+      const caseOf = r => r.unit_mode === 'case' || !!p.caseOnly;
+      if (same.length === 1 && !_dateStr(same[0].order_date) && (Number(same[0].qty) !== qty || caseOf(same[0]) !== (unitMode === 'case'))) {
+        const before = _orderQtyText_(same[0], _productMeta_());
+        const fixed = Object.assign({}, same[0], { qty: qty, unit_mode: unitMode, case_unit: unitMode === 'case' ? (p.caseUnit || '') : '',
+          actual_qty: '', actual_unit_mode: '',   // 前の発注書の本・袋の数は消す（残すと作り直しで前の数に戻る）
+          note: (same[0].note ? same[0].note + '／' : '') + 'LINE WORKS の連絡で数を直した（' + before + '→' + qty + (unitMode === 'case' ? 'ケース' : (p.unit || '')) + '）' });
+        upsertOrderRows(storeId, [fixed]);   // 新着のままなので通知は出ない（下の resend で送る）
+        skipped.push((p.label || p.name) + '（すでに依頼中。数を ' + before + ' → ' + qty + (unitMode === 'case' ? 'ケース' : (p.unit || '')) + ' に直しました）');
+        resend.push(fixed);
+        if (/LINE WORKS の連絡から本部が登録/.test(String(same[0].note || ''))) fixedBot.push(fixed);   // ポータルからの品は通知（resend）のときに発注書を作り直す
+        return;
+      }
       skipped.push((p.label || p.name) + '（すでに依頼中）');
-      pendingRows.filter(r => r.product === p.name).forEach(r => resend.push(r));
+      same.forEach(r => resend.push(r));
       return;
     }
-    const unitMode = it.unitMode === 'case' && p.caseUnit ? 'case' : (p.caseOnly && p.caseUnit ? 'case' : 'piece');
     rows.push({ id: Utilities.getUuid(), store_id: storeId, group_id: groupId, product: p.name, label: p.label || p.name,
       qty: qty, unit: p.unit || '', case_unit: p.caseUnit || '', unit_mode: unitMode, note: 'LINE WORKS の連絡から本部が登録',
       locked: true, is_new: true, request_date: today, created_at: new Date().toISOString(), denied: false });
@@ -5108,13 +7802,20 @@ function createOrderRequest(apiKey, storeId, items) {
     if (!again) return res;
     if (res._notify && res._notify.type === 'amazonOrderNew') {
       res._notify.items = res._notify.items.concat(again.items);
-      if (!res._notify.toyo) res._notify.toyo = again.toyo;
+      // トーヨーのカートのリンクは、新しい品と依頼中の品をまとめて1つにする（2026-10-29。前は新しい品だけで、
+      // 依頼中の品（高畑のブレンドA など）がカートに入らなかった）
+      res._notify.toyo = _toyoCartForRows_(storeId, rows.concat(resend)) || res._notify.toyo || again.toyo;
     }
     else res._notify = again;
     created.push('依頼中の品の通知をもう一度送ります（' + again.items.map(i => i.label).join('、') + '）');
     return res;
   };
-  if (!rows.length) return addResend({ ok: true, created, skipped });
+  if (!rows.length && !fixedBot.length) return addResend({ ok: true, created, skipped });
+  if (!rows.length) {   // 数を直した Bot の品だけ: 発注書を作り直す
+    const apex0 = _apexDraftForOrderRows_(storeId, fixedBot, carried => carried.forEach(r => resend.push(r)));
+    if (apex0) created.push(apex0);
+    return addResend({ ok: true, created, skipped, apexDraft: apex0 || '' });
+  }
   const res = upsertOrderRows(storeId, rows);   // 新着になった行として _notify（Bot への通知）が付く
   try {
     UrlFetchApp.fetch('https://selfcafe-internal-web-system-default-rtdb.firebaseio.com/orders_updated.json', {
@@ -5123,13 +7824,17 @@ function createOrderRequest(apiKey, storeId, items) {
   } catch (e) { console.error('orders_updated の合図に失敗:', e.message); }
   // アペックス（apex・cs3）の品は、その店の支店の都度発注書と Gmail 下書きも作る（2026-10-15。それまでは登録だけで止まっていた）。
   // 結果は Bot の返事に出るよう created の最後に1行足す（Bot 側は created をそのまま並べて表示している）
-  const apex = _apexDraftForOrderRows_(storeId, rows);
-  if (apex) created.push(apex);
+  const apex = _apexDraftForOrderRows_(storeId, rows.concat(fixedBot), carried => carried.forEach(r => resend.push(r)));
+  if (apex) created[/^⚠/.test(apex) ? 'unshift' : 'push'](apex);   // 1ケースに届かない店の注意は返事の先頭に
   return addResend(Object.assign(res, { created, skipped, apexDraft: apex || '' }));
 }
 
 // 依頼の行（product・qty・unit_mode）のうちアペックスの品で buildAdhocApexOrder を呼び、Bot に出す1行を返す（無ければ null）
-function _apexDraftForOrderRows_(storeId, rows) {
+// 同じ支店あてで、今日 Bot が作ってまだ送っていない下書き（Gmail に下書きが残っていて、品が［発注した］前）があれば、
+// その品と今回の品をまとめて1枚の発注書・1通の下書きに作り直し、前の下書き・PDF・写しは消す（2026-10-23 塩川さん）。
+// 覚えておく場所はスクリプト プロパティ APEX_BOT_DRAFT_<支店キー>（{date, draftId, pdfId, sheetId, rowIds}）。
+// onCarried(rows): まとめた前の依頼の行のうち同じ店のもの（呼び出し元が通知の［アペックス 発注した］に入れる）
+function _apexDraftForOrderRows_(storeId, rows, onCarried) {
   try {
     const meta = _productMeta_();
     const apexRows = rows.filter(r => APEX_ORDER_VENDORS.indexOf((meta[r.product] || {}).vendor || '') >= 0);
@@ -5137,15 +7842,153 @@ function _apexDraftForOrderRows_(storeId, rows) {
     const branches = _settingJson_('reorder_branches', {});
     const bk = Object.keys(branches).find(k => branches[k].stores && Object.prototype.hasOwnProperty.call(branches[k].stores, storeId));
     if (!bk) return '【アペックス】この店は支店の発注書に登録されていないため、発注メールは作っていません';
-    const spec = storeId + ':' + apexRows.map(r => (meta[r.product].code || r.product) + '=' + r.qty + (r.unit_mode === 'case' ? 'ケース' : '')).join(',');
-    const out = buildAdhocApexOrder(bk, spec, false, { source: 'アペックス 追加発注（Bot）', rowsBySid: { [storeId]: apexRows } });
+    const props = PropertiesService.getScriptProperties();
+    const pk = 'APEX_BOT_DRAFT_' + bk;
+    const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    let prev = null;
+    try { prev = JSON.parse(props.getProperty(pk) || 'null'); } catch (e) { prev = null; }
+    const bySid = { [storeId]: apexRows.slice() };
+    let carried = [], replacePrev = false;
+    if (prev && prev.date === today && prev.draftId) {
+      let alive = false;
+      try { Gmail.Users.Drafts.get('me', prev.draftId); alive = true; } catch (e) { alive = false; }   // 送った・消した下書きはまとめない
+      if (alive) {
+        const ids = (prev.rowIds || []).map(String);
+        const newIds = apexRows.map(r => String(r.id));
+        carried = getOrders().filter(r => ids.indexOf(String(r.id)) >= 0 && newIds.indexOf(String(r.id)) < 0 &&
+          (r.is_new === true || String(r.is_new) === 'TRUE') && !(r.denied === true || String(r.denied) === 'TRUE') && !_dateStr(r.order_date));
+        carried.forEach(r => { (bySid[r.store_id] = bySid[r.store_id] || []).push(r); });
+        // 前の下書きの品がすべて今回の発注書に入るなら、前の下書きは消す（2026-10-29 心斎橋: 同じ依頼の通知をもう一度送ったとき、
+        // carried が空なので前の下書きが残り、同じ中身の下書きが2通になった）
+        const carriedIds = carried.map(r => String(r.id));
+        replacePrev = carried.length > 0 || ids.every(id => newIds.indexOf(id) >= 0 || carriedIds.indexOf(id) >= 0);
+      }
+    }
+    // 前の日に作ってまだ送っていない下書きも1通にまとめる（2026-11-16 原: 11/14 の下書き（抹茶10袋・ココア20袋）が残ったまま、
+    // 数を直した抹茶だけで 11/16 の下書きを作り、2通とも中身が違った。前の下書きを消すのは「今日作った下書き」だけだったため）。
+    // 今回の品の備考にある発注書の名前（_registerOrderedRows_ が入れる）で Gmail の下書きを探し、残っていれば、その下書きに入っていた
+    // まだ発注していない品も今回に入れ、作れたら前の下書き・PDF・写しを片づける
+    const PDF_RE = /\d{4}-\d{2}-\d{2}_[^\n／]*?\.pdf/g;
+    const isT = v => v === true || String(v) === 'TRUE';
+    const olderDrafts = [], olderCarried = [];
+    const prevCarriedCount = carried.length;   // 今日の前の下書き（APEX_BOT_DRAFT_）から入れた品の数（作り直しの判定に使う）
+    try {
+      const ordersNow = getOrders();
+      const idsIn = () => new Set([].concat.apply([], Object.keys(bySid).map(s => bySid[s].map(r => String(r.id)))));
+      const noteOf = r => { const cur = ordersNow.find(o => String(o.id) === String(r.id)); return String((cur || r).note || ''); };
+      const oldDocs = new Set();
+      Object.keys(bySid).forEach(s => bySid[s].forEach(r => (noteOf(r).match(PDF_RE) || []).forEach(d => oldDocs.add(d))));
+      if (oldDocs.size) {
+        const drafts = GmailApp.getDrafts().filter(d => /発注/.test(d.getMessage().getSubject()));
+        oldDocs.forEach(doc => {
+          const dr = drafts.find(d => d.getMessage().getAttachments().some(a => a.getName() === doc));
+          if (!dr || (replacePrev && prev && dr.getId() === prev.draftId) || olderDrafts.some(o => o.draft.getId() === dr.getId())) return;
+          olderDrafts.push({ draft: dr, doc: doc, subject: dr.getMessage().getSubject() });
+          const ids = idsIn();
+          ordersNow.filter(r => String(r.note || '').indexOf(doc) >= 0 && !ids.has(String(r.id)) &&
+            isT(r.is_new) && !isT(r.denied) && !_dateStr(r.order_date) && APEX_ORDER_VENDORS.indexOf((meta[r.product] || {}).vendor || '') >= 0)
+            .forEach(r => { (bySid[r.store_id] = bySid[r.store_id] || []).push(r); carried.push(r); olderCarried.push(r); });
+        });
+      }
+    } catch (e) { console.error('前の下書きの確認に失敗:', e.message); }
+    // 店ごとに、同じ品はまとめる（単位がそろっていれば足す。ケースとバラが混ざるときはバラに直して足す）
+    const specOf = (sid, list) => {
+      const byP = {};
+      list.forEach(r => { (byP[r.product] = byP[r.product] || []).push(r); });
+      return sid + ':' + Object.keys(byP).map(pn => {
+        const rs = byP[pn], m = meta[pn] || {};
+        // ケースのみの品（カップ・蓋・豆など）は、行の unit_mode がバラのままでもポータルの画面ではケース。
+        // 2026-10-25 新瑞橋のカップM「2」（店の画面では2ケース）を2本で発注書に書いていた
+        const isCase = r => r.unit_mode === 'case' || !!m.caseOnly;
+        // 一度発注書に入れた行は、実際数量に本・袋の数が残っていればそれを使う（2026-11-18 鶴舞: 発注書は「1ケース＝8袋」で書き、
+        // 行にはマスタの入り数で「0.4ケース」と戻すので、作り直すたびに 0.4ケース×8袋＝3袋 → 0.16ケース → … と減っていた）
+        const exact = r => r.actual_unit_mode === 'piece' && r.actual_qty !== '' && r.actual_qty != null && Number(r.actual_qty) > 0;
+        const allCase = rs.every(r => isCase(r) && !exact(r)), cp = Number(m.casePieces) || 1;
+        const qty = allCase ? rs.reduce((t, r) => t + Number(r.qty), 0)
+          : rs.reduce((t, r) => t + (exact(r) ? Number(r.actual_qty) : Number(r.qty) * (isCase(r) ? cp : 1)), 0);
+        return (m.code || pn) + '=' + qty + (allCase ? 'ケース' : '');
+      }).join(',');
+    };
+    const spec = Object.keys(bySid).map(sid => specOf(sid, bySid[sid])).join(';');
+    let out = buildAdhocApexOrder(bk, spec, false, { source: 'アペックス 追加発注（Bot）', rowsBySid: bySid, pending: true });
+    // 作っている間に前の下書きが送られていたら、前の品を入れずに作り直す（2026-10-29 太閤通: 送ったのと同じ 13:16 に鳥居通の依頼が来て、
+    // 送った太閤通の品まで入った下書きができた）
+    if (out && out.ok && prevCarriedCount && prev && prev.draftId) {
+      let still = false;
+      try { Gmail.Users.Drafts.get('me', prev.draftId); still = true; } catch (e) { still = false; }
+      if (!still) {
+        try { Gmail.Users.Drafts.remove('me', out.draftId); } catch (e) {}
+        [out.pdfId, out.sheetId].filter(Boolean).forEach(id => { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} });
+        // 今回の品と、前の日の下書きから入れた品（その下書きはこのあと消すので落とさない）で作り直す
+        Object.keys(bySid).forEach(sid => delete bySid[sid]);
+        bySid[storeId] = apexRows.slice();
+        olderCarried.forEach(r => { (bySid[r.store_id] = bySid[r.store_id] || []).push(r); });
+        carried = olderCarried.slice(); replacePrev = false;
+        out = buildAdhocApexOrder(bk, Object.keys(bySid).map(sid => specOf(sid, bySid[sid])).join(';'), false, { source: 'アペックス 追加発注（Bot）', rowsBySid: bySid, pending: true });
+      }
+    }
     if (!out || !out.ok) return '【アペックス】発注メールの下書きを作れませんでした（' + ((out && (out.error + ' ' + (out.details || []).join(' '))) || '不明') + '）。PC から作り直してください';
-    return '【アペックス】' + out.branch + '支店の発注メールの下書きを作りました（' + out.lines.map(l => l.split('　').slice(1, 3).join(' ')).join('・') +
-      '、税抜' + Number(out.total).toLocaleString() + '円）。Gmail の下書きを確認して送ってください' + (out.warnings.length ? '。注意: ' + out.warnings.join(' / ') : '');
+    // 作り直せたら、前の下書き・PDF・写しを消す（作り直しに失敗したときは前のものを残す）
+    if (replacePrev) {
+      try { Gmail.Users.Drafts.remove('me', prev.draftId); } catch (e) { console.error('前の下書きを消せませんでした:', e.message); }
+      [prev.pdfId, prev.sheetId].filter(Boolean).forEach(id => { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} });
+    }
+    // 前の日の下書き（上で見つけたもの）を片づける。作っている間に送られていたら消さずに知らせる
+    const olderGone = [], olderSent = [];
+    olderDrafts.forEach(o => {
+      let alive = false;
+      try { Gmail.Users.Drafts.get('me', o.draft.getId()); alive = true; } catch (e) { alive = false; }
+      if (!alive) { olderSent.push(o.subject); return; }
+      try { Gmail.Users.Drafts.remove('me', o.draft.getId()); } catch (e) { console.error('前の下書きを消せませんでした:', e.message); return; }
+      const pdfs = DriveApp.getFilesByName(o.doc);
+      while (pdfs.hasNext()) { const f = pdfs.next(); if (f.getId() !== out.pdfId && f.getMimeType() === MimeType.PDF) f.setTrashed(true); }
+      Object.keys(props.getProperties()).filter(k => k.indexOf('APEX_BOT_DRAFT_') === 0).forEach(k => {
+        let pp = null;
+        try { pp = JSON.parse(props.getProperty(k) || 'null'); } catch (e) { pp = null; }
+        if (pp && pp.draftId === o.draft.getId() && pp.sheetId && pp.sheetId !== out.sheetId) { try { DriveApp.getFileById(pp.sheetId).setTrashed(true); } catch (e) {} }
+      });
+      olderGone.push(o.doc.replace(/\.pdf$/, ''));
+    });
+    const allIds = [].concat.apply([], Object.keys(bySid).map(sid => bySid[sid].map(r => String(r.id))));
+    props.setProperty(pk, JSON.stringify({ date: today, draftId: out.draftId, pdfId: out.pdfId, sheetId: out.sheetId, rowIds: allIds }));
+    const same = carried.filter(r => r.store_id === storeId);
+    if (same.length && onCarried) onCarried(same);
+    const names = _storeNames_();
+    // 1ケース以上の品が無い店（アペックスの最低条件。2026-10-30 御器所・桜山）は、目立つように先頭に出し、ケースに上げる候補を添える
+    const NO_CASE = /^(.+) は1ケース以上の品が無い（アペックスの最低条件）$/;
+    const noCase = out.warnings.map(w => (String(w).match(NO_CASE) || [])[1]).filter(Boolean);
+    const caseWarn = out.warnings.filter(w => /^⚠/.test(String(w)));
+    const warns = out.warnings.filter(w => !NO_CASE.test(String(w)) && !/^⚠/.test(String(w)));
+    let alert = caseWarn.length ? '⚠⚠ ' + caseWarn.map(w => String(w).replace(/^⚠/, '')).join('\n⚠⚠ ') + '\n' : '';
+    if (noCase.length) {
+      const sidOf = nm => Object.keys(bySid).find(sid => (names[sid] || sid) === nm) || '';
+      const cand = noCase.map(nm => { const c = _caseCandidate_(sidOf(nm), meta); return c ? nm + ' ' + c : ''; }).filter(Boolean);
+      alert += '⚠⚠ 1ケース以上の品がありません：' + noCase.join('・') + '\nアペックスへは1回の発注で1品以上を1ケースにする決まりです。このまま送らず、店に確かめてケースにする品を足してください' +
+        (cand.length ? '（候補: ' + cand.join('、') + '）' : '') + '\n';
+    }
+    const mergedNote = carried.length ? '（今日まだ送っていない前の下書きの品（' +
+      carried.map(r => (r.store_id !== storeId ? (names[r.store_id] || r.store_id) + ' ' : '') + (r.label || r.product)).join('、') +
+      '）とまとめて1通にしました。前の下書きは消しました）' : (replacePrev ? '（同じ品の前の下書きは作り直して消しました）' : '');
+    const olderNote = (olderGone.length ? '（前の下書き（' + olderGone.join('、') + '）の品も入れて作り直し、前の下書きは消しました）' : '') +
+      (olderSent.length ? '⚠ 前の下書き（' + olderSent.join('、') + '）が作っている間に送られました。同じ品が二重にならないか確かめてください' : '');
+    return alert + '【アペックス】' + out.branch + '支店の発注メールの下書きを作りました（' + out.lines.map(l => l.split('　').slice(1, 3).join(' ')).join('・') +
+      '、税抜' + Number(out.total).toLocaleString() + '円）' + mergedNote + olderNote + '。Gmail の下書きを確認して送り、通知の［アペックス 発注した］を押してください' + (warns.length ? '。注意: ' + warns.join(' / ') : '');
   } catch (e) {
     console.error('_apexDraftForOrderRows_ error:', e.message);
     return '【アペックス】発注メールの下書きを作れませんでした（' + e.message + '）。PC から作り直してください';
   }
+}
+
+// 1ケースに上げる候補（月初発注と同じ考え方で、まずブレンド。無ければ基準値がいちばん1ケースに近い品）。
+// 小さな店（どの品も基準値が1ケース未満。2026-10-30 御器所・桜山）でも候補は出し、1ケースと月の基準値を並べて判断できるようにする。
+// 返り値は「ブレンド1ケース（1ケース25／月の基準値9）」の形。基準値が無ければ ''
+function _caseCandidate_(storeId, meta) {
+  const targets = _getReorderTargets_()[storeId] || {};
+  const tg = n => Number(targets[String(meta[n].code)]) || 0;
+  const list = Object.keys(meta).filter(n => APEX_ORDER_VENDORS.indexOf(meta[n].vendor || '') >= 0 && meta[n].casePieces && tg(n) > 0);
+  if (!list.length) return '';
+  const name = list.find(n => /ブレンド/.test(n)) || list.sort((a, b) => tg(b) / meta[b].casePieces - tg(a) / meta[a].casePieces)[0];
+  return name + '1ケース（1ケース' + meta[name].casePieces + '／月の基準値' + tg(name) + '）';
 }
 
 // 動作確認用（エディタから実行）: 今の新着の Amazon の依頼を、店舗ごとに Bot へ送る（塩川さんに実際に届く）
@@ -5163,11 +8006,39 @@ function testAmazonOrderToBot() {
   return { ok: true, stores: Object.keys(byStore).length };
 }
 
+// 店の未発注の依頼（新着・否認なし・発注日なし）の通知を、塩川用 Bot へもう一度送る（2026-10-24。通知が届かなかった依頼の送り直し）。
+// 管理者・スクリプト（scriptKey）から呼ぶ。アペックスの品はポータルからの依頼なら、このとき発注書と下書きも作る（sendAmazonOrderToBot_）
+function resendOrderNotify(storeId) {
+  storeId = _normalizeStoreId_(storeId);
+  const rows = getOrders().filter(r => r.store_id === storeId && (r.is_new === true || String(r.is_new) === 'TRUE') &&
+    !(r.denied === true || String(r.denied) === 'TRUE') && !_dateStr(r.order_date));
+  const n = _withAmazonOrderNotify_({}, storeId, rows)._notify;
+  if (!n) return { ok: true, sent: 0 };
+  sendAmazonOrderToBot_(n.storeId, n.items, n.toyo);
+  return { ok: true, sent: 1, items: n.items.map(i => i.label + ' ×' + i.qty + (i.unit || '')) };
+}
+
+// 店のまだ発注していないアペックスの依頼で、発注書と Gmail の下書きを作り直す（通知は送らない。管理者・スクリプトだけ。2026-11-24）。
+// 支店あての下書きが店・日ごとに分かれて残っているとき、その支店の店を順に呼ぶと1通にまとまる
+// （_apexDraftForOrderRows_ が、今日作った同じ支店の下書きと、行の備考にある前の日の下書きの品を取り込み、前の下書き・PDF・写しを消す）。
+// resendOrderNotify でも同じことはできるが、Amazon の品も入った発注依頼の通知がもう一度届き、二重に発注しかねないので分けた
+function rebuildApexDraft(storeId) {
+  storeId = _normalizeStoreId_(storeId);
+  const meta = _productMeta_();
+  const isT = v => v === true || String(v) === 'TRUE';
+  const rows = getOrders().filter(r => r.store_id === storeId && r.product && isT(r.is_new) && !isT(r.denied) && !_dateStr(r.order_date) &&
+    APEX_ORDER_VENDORS.indexOf((meta[r.product] || {}).vendor || '') >= 0);
+  if (!rows.length) return { ok: true, rows: 0, note: '' };
+  return { ok: true, rows: rows.length, note: _apexDraftForOrderRows_(storeId, rows) || '' };
+}
+
 function buildAmazonList(periodLabel) {
   const targetsAll = _getReorderTargets_();
   const meta = _productMeta_();
   const urls = _amazonUrlMap_();
   const names = _storeNames_();
+  const onOrderBy = {};   // 店舗ごとの届いていない発注(_onOrderPieces_)
+  const onOrderOf = sid => onOrderBy[sid] || (onOrderBy[sid] = _onOrderPieces_(sid, periodLabel));
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
   const data = _inventoryLogRowsCached_(sheetId);
   const idx = {};
@@ -5185,9 +8056,10 @@ function buildAmazonList(periodLabel) {
     if (!(code in targets)) continue;
     const endStock = r[idx.end_stock];
     if (endStock === '' || endStock === null) continue;
-    const qty = _reorderQtyPieces_(Number(targets[code]), Number(endStock), info.casePieces, info.stockCapCases);
+    const oo = (onOrderOf(sid)[r[idx.product]] || {}).pieces || 0;
+    const qty = _reorderQtyPieces_(Number(targets[code]), Number(endStock) + oo, info.casePieces, info.stockCapCases);
     if (qty <= 0) continue;
-    items.push({ sid, store: names[sid] || sid, product: String(r[idx.product]), qty,
+    items.push({ sid, store: names[sid] || sid, product: String(r[idx.product]), qty, onOrder: oo,
       packs: info.casePieces ? Math.round(qty / info.casePieces) : qty, url: urls[r[idx.product]] || '' });
   }
   items.sort((a, b) => (a.store > b.store ? 1 : a.store < b.store ? -1 : 0) || (a.product > b.product ? 1 : -1));
@@ -5202,11 +8074,11 @@ function buildAmazonList(periodLabel) {
   if (!sh) sh = ss.insertSheet(title);
   sh.clear();
   sh.getRange(1, 1).setValue(`${title}（棚卸が出るたびに自動で作り直します。注文したら「注文済み」にチェック）`).setFontWeight('bold');
-  const head = ['店舗', '商品', '発注数(個)', 'Amazonで注文する数', '商品ページ', '注文済み'];
+  const head = ['店舗', '商品', '発注数(個)', 'Amazonで注文する数', '商品ページ', '注文済み', '差し引いた届いていない発注(個)'];
   sh.getRange(2, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#d9ead3');
   if (items.length) {
     const rows = items.map(it => [it.store, it.product, it.qty, it.packs,
-      it.url ? `=HYPERLINK("${_amazonUrl_(it.url)}","Amazonで開く")` : '（URL未登録）', !!done[it.store + '|' + it.product]]);
+      it.url ? `=HYPERLINK("${_amazonUrl_(it.url)}","Amazonで開く")` : '（URL未登録）', !!done[it.store + '|' + it.product], it.onOrder || '']);
     sh.getRange(3, 1, rows.length, head.length).setValues(rows);
     sh.getRange(3, 6, rows.length, 1).insertCheckboxes();
     rows.forEach((row, k) => { if (row[5]) sh.getRange(3 + k, 6).check(); });
@@ -5221,9 +8093,17 @@ function buildAmazonList(periodLabel) {
 // 棚卸完了(index.htmlの_submitInventoryInner)からbuildStoreInventorySheetと同じタイミングで呼ばれる(2026-08-23〜)。
 // 基準値(reorder_targets)が無い店舗、送付先(支店・APEX_REORDER_RECIPIENTS)が無い店舗では何もしない。
 // トーヨー(JCC)の店舗は buildToyoReorder（Bカート用の発注メモ下書き、2026-10-10〜）
+// 管理画面「店舗別設定 › 運用方式」がフルオペ(メーカー管理＝ドリンクはフル委託)の店は、月初発注で原料・カップを頼まない
+// (2026-10-18 塩川さん: 運用方式を選び直すだけで発注の対象が切り替わるように)。水・お菓子(Amazon)はこれまでどおり
+function _storeIsFullOp_(storeId) {
+  const t = _settingJson_('store_operation_type', {});
+  return !!t && t[storeId] === 'full';
+}
+
 function processMonthlyReorder(storeId, periodLabel) {
   // 水・お菓子の Amazon の買い物リストも同じタイミングで作り直す(失敗しても発注書づくりは止めない)
   try { buildAmazonList(periodLabel); } catch (e) { console.error('buildAmazonList error:', e.message); }
+  if (_storeIsFullOp_(storeId)) return { ok: true, skipped: 'full_operation' };
   const branches = _settingJson_('reorder_branches', {});
   const branchKey = Object.keys(branches).find(k => branches[k].stores && Object.prototype.hasOwnProperty.call(branches[k].stores, storeId));
   if (branchKey) return buildBranchReorder(branchKey, periodLabel, false);
@@ -5273,7 +8153,9 @@ function processMonthlyReorder(storeId, periodLabel) {
 
 // 支店まとめの発注書と下書きを作り直す。dryRun=true は計算結果を返すだけ(ファイル・下書きは作らない)。
 // ?action=previewBranchReorder&branch=...&periodLabel=... / ?action=buildBranchReorder&branch=...&periodLabel=... でも呼べる
-function buildBranchReorder(branchKey, periodLabel, dryRun) {
+// 支店の店がすべて棚卸を出すまでは下書き・発注タブの記録を作らない（2026-10-29 塩川さん。名古屋北で3店だけの下書きができ、
+// 途中で送ると「送信済み」になって残りの店が入らなくなるため）。そろわないうちに作るときは opts.force（&force=1）
+function buildBranchReorder(branchKey, periodLabel, dryRun, opts) {
   const b = _settingJson_('reorder_branches', {})[branchKey];
   if (!b) return { error: 'unknown_branch: ' + branchKey };
   const mail = _settingJson_('reorder_mail', {});
@@ -5281,20 +8163,44 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
   const names = _storeNames_();
   const perStore = {};
   const missing = [];
+  const held = {};   // 1ケースにできる品が無く、今月は見送った店 {店名: [品…]}（2026-10-18〜）
+  const onOrder = {};   // 届いていない発注を差し引いた品 {店名: [品…]}（2026-10-29〜、_onOrderPieces_）
+  const checked = {};   // 試算(dryRun)用: 店ごとの在庫・基準値（休業前のまとめ発注の確認に使う）
   Object.keys(b.stores || {}).forEach(sid => {
+    if (_storeIsFullOp_(sid)) return;   // フルオペ(メーカー管理)の店は発注書に入れない
     const r = _storeReorderItems_(sid, periodLabel);
     if (!r.submitted) { missing.push(names[sid] || sid); return; }
     if (r.items.length) perStore[sid] = r.items;
+    if (dryRun) checked[names[sid] || sid] = (r.checked || []).map(it => ({ product: it.product, counted: it.counted, onOrder: it.onOrder, baseTarget: it.baseTarget, target: it.target, months: r.cover ? r.cover.months : null }));
+    if (r.held && r.held.length) held[names[sid] || sid] = r.held.map(it => ({ product: it.product, qty: it.qty, endStock: it.counted, target: it.target, risk: !!it.risk }));
+    if (r.onOrder && r.onOrder.length) onOrder[names[sid] || sid] = r.onOrder.map(it => {
+      const ord = r.items.find(x => x.code === it.code);
+      return { product: it.product, counted: it.counted, onOrder: it.onOrder, target: it.target, qty: ord ? ord.qty : 0 };
+    });
   });
   const periodJa = _periodLabelJa_(periodLabel);
-  const subject = `${mail.subject || '発注依頼'}（${b.label}支店 ${periodJa}分）`;
-  const summary = { branch: b.label, subject, ordered: Object.keys(perStore).map(s => names[s] || s), notSubmitted: missing };
+  const cover = _reorderCover_(periodLabel, '');
+  const subject = `${mail.subject || '発注依頼'}（${b.label}支店 ${periodJa}分${cover && cover.label ? '・' + cover.label : ''}）`;
+  const summary = { branch: b.label, subject, ordered: Object.keys(perStore).map(s => names[s] || s), notSubmitted: missing, held, onOrder, cover };
+  if (!dryRun && missing.length && !(opts && opts.force)) return _waitBranchReorder_(branchKey, periodLabel, summary);
+  // ケースのある品が「1袋（1本・1個）」の行（2026-11-09 梅田センタービルのブレンドが1袋で発注された。塩川さん「1袋で頼むことはない。
+  // 1ケースの間違いが多いので必ず確認」）。下書きは作るが、送る前に必ず確かめるよう【要確認】のメールの先頭に出す
+  const subCase = {};
+  const metaSub = _productMeta_();
+  Object.keys(perStore).forEach(sid => perStore[sid].forEach(it => {
+    const m = metaSub[it.product] || {};
+    if (m.casePieces > 1 && Number(it.qty) === 1)
+      (subCase[names[sid] || sid] = subCase[names[sid] || sid] || []).push({ product: it.product, qty: it.qty, casePieces: m.casePieces });
+  }));
+  summary.subCase = subCase;
+  if (!dryRun) { try { _notifyHeldReorder_(b.label, periodJa, held, onOrder, subCase); } catch (e) { console.error('_notifyHeldReorder_ error:', e.message); } }
   if (dryRun) {
     const detail = {};
     Object.keys(perStore).forEach(s => {
-      detail[names[s] || s] = perStore[s].map(it => ({ code: codeMap[it.code] || it.code, product: it.product, qty: it.qty, bumped: !!it.bumped }));
+      detail[names[s] || s] = perStore[s].map(it => ({ code: codeMap[it.code] || it.code, product: it.product, qty: it.qty, bumped: !!it.bumped, onOrder: it.onOrder || 0,
+        counted: it.counted, target: it.target, baseTarget: it.baseTarget }));
     });
-    return Object.assign({ ok: true, dryRun: true, detail }, summary);
+    return Object.assign({ ok: true, dryRun: true, detail, checked }, summary);
   }
 
   const lock = LockService.getScriptLock();
@@ -5306,8 +8212,9 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
       return Object.assign({ ok: true, skipped: 'no_reorder_needed' }, summary);
     }
     const src = SpreadsheetApp.openById(b.sheet);
-    const to = String(src.getSheets()[0].getRange('C1').getDisplayValue() || '').trim() || b.to; // 宛先は発注書の記載が正
-    const alreadySent = GmailApp.search(`in:sent to:${to} newer_than:180d`, 0, 100).some(thread =>
+    const toList = _apexSheetRecipients_(src.getSheets()[0], b.to); // 宛先は発注書の記載が正（C1・C2）
+    const to = toList.join(', ');
+    const alreadySent = GmailApp.search(`in:sent to:${toList[0] || ''} newer_than:180d`, 0, 100).some(thread =>
       thread.getMessages().some(msg => msg.getSubject() === subject));
     if (alreadySent) return Object.assign({ ok: true, skipped: 'already_sent' }, summary);
 
@@ -5319,7 +8226,7 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
     const ss = SpreadsheetApp.openById(copy.getId());
     const sh = ss.getSheets()[0];
     const values = sh.getDataRange().getDisplayValues();
-    const HEADER_ROW = 5; // 発注書の見出し行（店舗名が並ぶ行）
+    const HEADER_ROW = Number(b.headerRow) || 5; // 発注書の見出し行（店舗名が並ぶ行）。支店の設定 headerRow で変えられる（鳥取は8。2026-10-21）
     const header = values[HEADER_ROW - 1].map(h => String(h).replace(/\n/g, ''));
     const codeRow = {};
     for (let r = HEADER_ROW; r < values.length; r++) {
@@ -5351,7 +8258,7 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
       sh.getRange('I2').setValue(`'${now.getMonth() + 1}/${now.getDate()}`);
     }
     SpreadsheetApp.flush();
-    const pdf = _apexOrderPdf_(ss, sh, b.label, folder);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
+    const pdf = _apexOrderPdf_(ss, sh, b.label, folder, b.headerRow);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
     const draftBody = mail.body || `${b.label}支店 ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
     existingDrafts.forEach(d => d.deleteDraft());   // 作り直すときは古い下書きを消してから（差出人を selfcafe001@gmail.com にするため更新ではなく作り直す）
     _createApexDraft_(to, b.cc || mail.cc, subject, draftBody, [pdf.blob]);
@@ -5366,7 +8273,8 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
         const id = groupId + '_' + sid + '_' + it.code;
         keep.add(id);
         return { id, product: it.product, label: it.product, qty: it.qty, unit: (_settingJson_('all_products', []).find(p => p.name === it.product) || {}).unit || '',
-          unitPrice: m.price || 0, portalCode: String(it.code), sheetCode: String(codeMap[it.code] || it.code), vendor: m.vendor || '' };
+          unitPrice: m.price || 0, portalCode: String(it.code), sheetCode: String(codeMap[it.code] || it.code), vendor: m.vendor || '',
+          caseOnly: !!m.caseOnly, casePieces: m.casePieces || 0 };   // ケースのみの品はケースで記録（画面がケースとして読むため。2026-10-29）
       });
       try { _registerOrderedRows_(sid, items, 'アペックス 月初発注', pdf.name, { groupId }); } catch (e) { warnings.push('発注タブへの登録に失敗: ' + (names[sid] || sid) + ' ' + e.message); }
     });
@@ -5378,6 +8286,80 @@ function buildBranchReorder(branchKey, periodLabel, dryRun) {
   }
 }
 
+// 支店の棚卸がそろうのを待つ。それまでに作った途中の下書き（まだ送っていないもの）と、発注タブの記録（検品前）は消す。
+// 送信済みなら何もしない（送った分の記録は残す）
+function _waitBranchReorder_(branchKey, periodLabel, summary) {
+  const b = _settingJson_('reorder_branches', {})[branchKey];
+  const lock = LockService.getScriptLock();
+  lock.waitLock(60000);
+  try {
+    const drafts = GmailApp.getDrafts().filter(d => d.getMessage().getSubject() === summary.subject);
+    const groupId = 'monthly_' + branchKey + '_' + periodLabel;
+    const rows = getOrders().filter(r => r.group_id === groupId && !_dateStr(r.delivery_date));
+    if (!drafts.length && !rows.length) return Object.assign({ ok: true, skipped: 'waiting_for_stores' }, summary);
+    const src = SpreadsheetApp.openById(b.sheet);
+    const toList = _apexSheetRecipients_(src.getSheets()[0], b.to);
+    const to = toList.join(', ');
+    const alreadySent = GmailApp.search(`in:sent to:${toList[0] || ''} newer_than:180d`, 0, 100).some(thread =>
+      thread.getMessages().some(msg => msg.getSubject() === summary.subject));
+    if (alreadySent) return Object.assign({ ok: true, skipped: 'already_sent' }, summary);
+    drafts.forEach(d => d.deleteDraft());
+    if (rows.length) deleteOrderRows(rows.map(r => r.id));
+    return Object.assign({ ok: true, skipped: 'waiting_for_stores', draftsDeleted: drafts.length, rowsDeleted: rows.length }, summary);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 月初発注で見送った店のうち、月末在庫が基準値の半分未満の品（次の発注まで持たないかもしれない品）がある店を、
+// selfcafe001 自身あてのメールで知らせる（2026-10-18 塩川さん「A」: 見送り、在庫切れが心配なときだけ知らせて手で判断）。
+// 棚卸が出るたびに支店の発注書を作り直すので、同じ内容は1回だけ送る（スクリプト プロパティに控え）
+// 2026-10-29〜: 届いていない発注を差し引いた品(onOrder)も同じメールで知らせる(納品済みの押し忘れで、実は届いている場合に気づけるように)
+function _notifyHeldReorder_(branchLabel, periodJa, held, onOrder, subCase) {
+  onOrder = onOrder || {};
+  subCase = subCase || {};
+  const risky = Object.keys(held).filter(st => held[st].some(it => it.risk));
+  const reduced = Object.keys(onOrder);
+  const small = Object.keys(subCase);
+  if (!risky.length && !reduced.length && !small.length) return;
+  const lines = [];
+  if (small.length) {
+    lines.push('⚠⚠【送る前に必ず確認】「1袋（1本・1個）」で頼む行が発注書に入っています。',
+      '1袋で頼むことはありません。1ケースの間違いのことが多いので、1ケースにするか、今月は外すかを決めて、発注書を直してから送ってください。', '');
+    small.forEach(st => {
+      lines.push('■ ' + st);
+      subCase[st].forEach(it => lines.push(`  ⚠ ${it.product}  1（1ケースは ${it.casePieces}）`));
+      lines.push('');
+    });
+  }
+  if (risky.length) {
+    lines.push(`${branchLabel}支店の月初発注（${periodJa}分）で、1ケースにできる品が無いため今月は見送った店のうち、`,
+      '月末在庫が基準値の半分を切っている品がある店です。次の発注まで持つか確認し、必要なら都度発注してください。', '');
+    risky.forEach(st => {
+      lines.push('■ ' + st);
+      held[st].forEach(it => lines.push(`  ${it.risk ? '⚠ ' : '・'}${it.product}  月末在庫 ${it.endStock} / 基準値 ${it.target}（不足 ${it.qty}）`));
+      lines.push('');
+    });
+    lines.push('（ほかの見送った店は在庫に余裕があるため、翌月にまとめて発注します）', '');
+  }
+  if (reduced.length) {
+    lines.push(`【届いていない発注を差し引いた品】直近${ON_ORDER_RECENT_DAYS}日の依頼・発注で、まだ納品済みになっていない分を月末在庫に足して計算しました。`,
+      'もう届いているのに納品済みが押されていないだけなら、その分は発注が少なくなっています。店舗に確認してください。', '');
+    reduced.forEach(st => {
+      lines.push('■ ' + st);
+      onOrder[st].forEach(it => lines.push(`  ・${it.product}  月末在庫 ${it.counted} ＋ 届いていない ${it.onOrder} / 基準値 ${it.target} → 発注 ${it.qty}`));
+      lines.push('');
+    });
+  }
+  const body = lines.join('\n');
+  const props = PropertiesService.getScriptProperties();
+  const key = 'HELD_NOTIFIED_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, branchLabel + periodJa)).slice(0, 16);
+  const digest = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, body));
+  if (props.getProperty(key) === digest) return;
+  GmailApp.sendEmail(APEX_SENDER, `${small.length ? '【要確認・1袋の発注あり】' : '【確認】'}月初発注の確認（${branchLabel}支店 ${periodJa}分）`, body, { name: 'セルフカフェ社内ポータル' });
+  props.setProperty(key, digest);
+}
+
 // ===== アペックス宛ての下書きは selfcafe001@gmail.com から（2026-10-15 塩川さん） =====
 // selfcafe001 の Gmail は既定の差出人が selfcafe@wood-designpark.jp（送信元アドレスの設定）なので、GmailApp.createDraft だと
 // そちらになる。Gmail の REST API で From を selfcafe001@gmail.com にした下書きを作る（権限は mail.google.com のまま）。
@@ -5387,6 +8369,21 @@ const APEX_SENDER_NAME = 'セルフカフェ';
 
 function _mimeWord_(s) { return '=?UTF-8?B?' + Utilities.base64Encode(Utilities.newBlob(String(s)).getBytes()) + '?='; }
 function _b64Lines_(bytes) { return Utilities.base64Encode(bytes).replace(/.{76}/g, '$&\r\n'); }
+
+// 発注書の宛先（2026-11-24〜）。発注書の C1 に加えて、すぐ下の C2 にも書ける（大阪東支店から「担当が休みの日に処理が遅れるので
+// 2件に送ってほしい」と依頼があった）。1つの欄にカンマ・空白・改行で区切って並べてもよい。メールアドレスの形のものだけを拾い、
+// 1件も無ければ設定(reorder_branches の to)を使う。返すのは配列で、下書きの To にはカンマでつないで入れる
+function _apexRecipientList_(text, fallback) {
+  const pick = t => String(t || '').split(/[\s,、，;；]+/).map(x => x.trim()).filter(x => /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(x));
+  const list = pick(text);
+  const out = list.length ? list : pick(fallback);
+  return out.filter((x, i) => out.indexOf(x) === i);
+}
+function _apexSheetRecipients_(sh, fallback) {
+  let cells = [];
+  try { cells = sh.getRange('C1:C2').getDisplayValues().map(r => r[0]); } catch (e) { cells = []; }
+  return _apexRecipientList_(cells.join(' '), fallback);
+}
 
 function _createApexDraft_(to, cc, subject, body, attachments) {
   const ccList = String(cc || '').split(',').map(x => x.trim()).filter(x => x && x.toLowerCase() !== APEX_SENDER);
@@ -5421,8 +8418,8 @@ function _apexPdfFolder_(parent) {
   return it.hasNext() ? it.next() : parent.createFolder('アペックス発注書');
 }
 
-function _apexOrderPdf_(ss, sh, label, parentFolder) {
-  const HR = 5;
+function _apexOrderPdf_(ss, sh, label, parentFolder, headerRow) {
+  const HR = Number(headerRow) || 5;
   const values = sh.getDataRange().getDisplayValues();
   const header = values[HR - 1].map(h => String(h).replace(/\n/g, ''));
   const storeCols = header.map((h, i) => i).filter(i => i >= 5 && header[i] && header[i] !== '合計');
@@ -5453,7 +8450,7 @@ function _apexOrderPdf_(ss, sh, label, parentFolder) {
   for (let k = 2; folder.getFilesByName(name).hasNext(); k++) name = `${base}(${k}).pdf`;
   blob.setName(name).setContentType('application/pdf');
   const file = folder.createFile(blob);
-  return { blob: file.getBlob().setName(name), name, url: file.getUrl() };
+  return { blob: file.getBlob().setName(name), name, url: file.getUrl(), id: file.getId() };
 }
 
 // ===== 発注を発注タブ（orders）に「発注済み」で入れ、明細を order_lines に残す（2026-10-15） =====
@@ -5495,6 +8492,9 @@ function _pingOrdersUpdated_(by) {
 // items: [{product, label, qty（袋・本・個）, unit, unitPrice, portalCode, sheetCode, vendor, id?}]
 // opts.groupId: まとめる単位（月初の支店まとめは支店×月で固定にして、作り直しで行が増えないようにする）
 // opts.rows: すでにある依頼の行（Bot から登録した行）。渡したときは新しい行を作らず、その行を発注済みにする
+// opts.skipLines: order_lines に明細を足さない（登録し直しで明細が二重にならないように）
+// opts.pending: 発注済みにしない（新着・発注日なしのまま。Bot の［発注した］で markAmazonOrdered が発注済みにする。
+//   2026-10-18 塩川さん: 下書きのメールを送り忘れると発注漏れになるため、Amazon と同じく押して完了にする）
 function _registerOrderedRows_(storeId, items, source, documentName, opts) {
   opts = opts || {};
   const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
@@ -5506,12 +8506,23 @@ function _registerOrderedRows_(storeId, items, source, documentName, opts) {
   items.forEach(it => {
     if (!it.product || !(Number(it.qty) > 0)) return;
     const base = (opts.rows || []).find(r => r.product === it.product);
+    // ケースのみの品は、ポータルの画面が数をケースとして読む（unit_mode がバラでも）。本・袋の数のまま入れると
+    // 50本が「50ケース」に見え、検品済みで 50×入り数 になるので、ケースに直して入れる（2026-10-26。月初発注も 2026-10-29〜。
+    // 40本のようにケースの倍数でないときは 1.6ケース のように小数で入れる＝検品で 40本 に戻る）
+    const cp = Number(it.casePieces) || 0;
+    const asCase = !!it.caseOnly && cp > 0;
+    const rowQty = asCase ? Math.round(Number(it.qty) / cp * 100) / 100 : Number(it.qty);
+    // ケースが割り切れないとき（24袋入りを10袋＝0.42ケース）は、実際数量に本・袋の数も入れて、検品の数を正確にする
+    // 発注書とポータルの商品マスタで入り数が違う品（CS3 のガムシロップ・コーヒーフレッシュ: 発注書8袋・マスタ20個/10個）も、
+    // 本・袋の数を残す。発注書を作り直すとき（_apexDraftForOrderRows_）にこの数を使う（2026-11-18 鶴舞）
+    const sheetCp = Number(it.sheetCasePieces) || 0;
+    const exactPieces = asCase && (Number(it.qty) % cp !== 0 || (sheetCp > 0 && sheetCp !== cp));
     const row = Object.assign({}, base || {}, {
       id: (base && base.id) || it.id || Utilities.getUuid(), store_id: storeId, group_id: (base && base.group_id) || groupId,
-      product: it.product, label: it.label || it.product, qty: Number(it.qty), actual_qty: '', unit: it.unit || '',
-      case_unit: '', unit_mode: 'piece', note: base && base.note ? base.note + '／' + tag : tag, locked: true, is_new: false,
-      request_date: (base && base.request_date) || today, order_date: today, delivery_date: '', created_at: (base && base.created_at) || now,
-      denied: false, image_url: (base && base.image_url) || '', actual_unit_mode: '' });
+      product: it.product, label: it.label || it.product, qty: rowQty, actual_qty: exactPieces ? Number(it.qty) : '', unit: it.unit || '',
+      case_unit: asCase ? String(cp) : '', unit_mode: asCase ? 'case' : 'piece', note: base && base.note ? base.note + '／' + tag : tag, locked: true, is_new: !!opts.pending,
+      request_date: (base && base.request_date) || today, order_date: opts.pending ? '' : today, delivery_date: '', created_at: (base && base.created_at) || now,
+      denied: false, image_url: (base && base.image_url) || '', actual_unit_mode: exactPieces ? 'piece' : '' });
     rows.push(row);
     lines.push({ id: row.id, order_date: today, vendor: it.vendor || '', source: source, product: it.product, portal_code: it.portalCode || '',
       sheet_code: it.sheetCode || '', qty: Number(it.qty), unit: it.unit || '', unit_price: Number(it.unitPrice) || 0,
@@ -5519,7 +8530,7 @@ function _registerOrderedRows_(storeId, items, source, documentName, opts) {
   });
   if (!rows.length) return { rows: 0 };
   upsertOrderRows(storeId, rows);   // is_new=false なので Amazon の通知は出ない
-  _logOrderLines_(storeId, lines);
+  if (!opts.skipLines) _logOrderLines_(storeId, lines);   // 同じ発注の登録し直し（トーヨーの月初）は明細を足さない
   _pingOrdersUpdated_('gas-apex-order');
   return { rows: rows.length, ids: rows.map(r => r.id) };
 }
@@ -5532,7 +8543,9 @@ function _registerApexSheetItems_(storeId, sheetItems, source, documentName, opt
     const p = _portalProductForSheetCode_(x.code);
     if (!p) { unknown.push((x.name || '') + '（' + x.code + '）'); return; }
     items.push({ product: p.name, label: p.label || p.name, qty: x.qty, unit: p.unit || x.unit || '', unitPrice: x.price,
-      portalCode: String(p.code), sheetCode: String(x.code), vendor: p.vendor || '' });
+      portalCode: String(p.code), sheetCode: String(x.code), vendor: p.vendor || '', caseOnly: !!p.caseOnly, sheetCasePieces: Number(x.casePieces) || 0,
+      // 画面は商品マスタの入り数でケース→本・袋に直すので、記録もその入り数でケースにする（無ければ発注書の入り数）
+      casePieces: Number((String(p.caseUnit || '').match(/\d+/g) || []).pop()) || x.casePieces || 0 });
   });
   const res = _registerOrderedRows_(storeId, items, source, documentName, opts);
   if (unknown.length) res.unknown = unknown;
@@ -5565,7 +8578,12 @@ function _adhocResolveStore_(key, stores, names) {
 
 // 現場向けの呼び名 → ポータルの商品名（部分一致で決まらないものだけ）
 const ADHOC_PRODUCT_ALIASES = { 'ココア': 'プレミアムココア', '紅茶': '紅茶(粉末)', 'クリーム': 'クリーミー', 'ウーロン茶': '烏龍茶',
-  'コーラシロップ': 'コカ・コーラ', 'ぶどうシロップ': 'まろやかブドウ', 'リンゴパウダー': 'リンゴ（粉末）', 'フィルター': 'ペーパーフィルター' };
+  'コーラシロップ': 'コカ・コーラ', 'ぶどうシロップ': 'まろやかブドウ', 'リンゴパウダー': 'リンゴ（粉末）', 'フィルター': 'ペーパーフィルター',
+  'Wロースト': 'ロースト', 'ダブルロースト': 'ロースト' };
+
+// 発注をやめた商品（発注書のコード → 理由）。都度発注で頼まれたら warnings に出す（止めない）。
+// 月初発注は reorder_targets の基準値を 0 にして止めている（基準値が無いと消費量×1.2 で出るため 0 を入れる）
+const DISCONTINUED_PRODUCTS = { '490111137634': 'Wローストは発注停止（ブレンドへ移行。在庫は一部店舗で使い切る）' };
 
 // 商品の呼び名 → ポータルの商品コード。アペックス発注書に載る仕入先（apex → cs3 の順）だけを見る（トーヨーの同名品を拾わない）。
 // 完全一致 → 別名表 → 部分一致（候補が1つに絞れたとき）
@@ -5621,7 +8639,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
   // 発注書の行（商品コード→行、ケース入数、単価、商品名）を元の発注書から読む（写しを作る前に確認できるように）
   const src = SpreadsheetApp.openById(b.sheet).getSheets()[0];
   const values = src.getDataRange().getDisplayValues();
-  const HEADER_ROW = 5;
+  const HEADER_ROW = Number(b.headerRow) || 5;   // 支店の設定 headerRow（鳥取駅前の FC 注文表は8行目。2026-10-21）
   const header = values[HEADER_ROW - 1].map(h => String(h).replace(/\n/g, ''));
   const rowInfo = {};
   for (let r = HEADER_ROW; r < values.length; r++) {
@@ -5636,6 +8654,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
     if (ci < 0) { warnings.push(`発注書に店舗の列が無い: ${col}`); return; }
     let hasCase = false;
     detail[names[sid] || sid] = regs[sid] = parsed.items[sid].map(it => {
+      if (DISCONTINUED_PRODUCTS[it.code]) warnings.push(`${names[sid] || sid} ${it.name}: ${DISCONTINUED_PRODUCTS[it.code]}`);
       const info = rowInfo[it.code];
       if (!info) { warnings.push(`発注書に商品が無い: ${names[sid] || sid} ${it.name}（${it.code}）`); return { name: it.name, code: it.code, qty: it.qty, missing: true }; }
       if (it.cases) {   // 「1ケース」はアペックスの発注書のケース入数で換算（ポータルの商品マスタのケース数とは違うことがある）
@@ -5645,6 +8664,13 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
       const amount = it.qty * info.price;
       total += amount;
       if (info.casePieces && it.qty >= info.casePieces) hasCase = true;
+      // ケースでしか頼まない品（ポータルの商品マスタ caseOnly）がケースの倍数でない＝ケースと本・袋の取り違えの疑い（2026-10-26 新瑞橋のカップM 2ケース→2本）
+      const pp = _portalProductForSheetCode_(it.code);
+      // 1袋（1本・1個）はほぼ1ケースの間違い（2026-11-09 塩川さん「1袋で頼むことはない。必ず確認」）
+      if (info.casePieces > 1 && Number(it.qty) === 1)
+        warnings.push(`⚠${names[sid] || sid} ${info.name} が 1${info.unit}。1袋で頼むことはないので、1ケース（${info.casePieces}${info.unit}）の間違いではないか確かめてから送ってください`);
+      else if (pp && pp.caseOnly && info.casePieces && it.qty % info.casePieces !== 0)
+        warnings.push(`⚠${names[sid] || sid} ${info.name} が ${it.qty}${info.unit}（1ケース${info.casePieces}${info.unit}の倍数でない）。ケースでしか頼まない品なので、ケースと${info.unit}の取り違えがないか確かめてから送ってください`);
       lines.push(`${names[sid] || sid}　${info.name}　${it.qty}${info.unit}${info.casePieces ? `（1ケース${info.casePieces}${info.unit}）` : ''}　${amount.toLocaleString()}円`);
       return { name: info.name, code: it.code, qty: it.qty, unit: info.unit, casePieces: info.casePieces, price: info.price, amount, col: ci + 1, row: info.row };
     });
@@ -5653,7 +8679,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
   const now = new Date();
   const md = `${now.getMonth() + 1}/${now.getDate()}`;
   const subject = `${mail.subject || '発注依頼'}（${b.label}支店 追加 ${md}）`;
-  const to = String(values[0][2] || '').trim() || b.to; // 宛先は発注書の記載が正
+  const to = _apexRecipientList_([values[0][2], (values[1] || [])[2]].join(' '), b.to).join(', '); // 宛先は発注書の記載が正（C1・C2）
   const result = { ok: true, branch: b.label, to, subject, lines, total, warnings, detail };
   if (dryRun) return Object.assign(result, { dryRun: true });
 
@@ -5676,18 +8702,18 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
     sh.getRange('I2').setValue(`'${md}`);
   }
   SpreadsheetApp.flush();
-  const pdf = _apexOrderPdf_(ss, sh, b.label, folder);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
+  const pdf = _apexOrderPdf_(ss, sh, b.label, folder, b.headerRow);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
   const draftBody = mail.body || `${b.label}支店 ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
-  _createApexDraft_(to, b.cc || mail.cc, subject, draftBody, [pdf.blob]);   // 差出人は selfcafe001@gmail.com
+  const draftId = _createApexDraft_(to, b.cc || mail.cc, subject, draftBody, [pdf.blob]);   // 差出人は selfcafe001@gmail.com
   // 発注タブに「発注済み」（現場から見て検品待ち）で入れる。Bot からのとき（opts.rowsBySid）は依頼の行を発注済みにする
   const registered = {};
   Object.keys(regs).forEach(sid => {
     try {
       registered[names[sid] || sid] = _registerApexSheetItems_(sid, regs[sid], (opts && opts.source) || 'アペックス 追加発注', pdf.name,
-        { rows: opts && opts.rowsBySid ? opts.rowsBySid[sid] : null });
+        { rows: opts && opts.rowsBySid ? opts.rowsBySid[sid] : null, pending: !!(opts && opts.pending) });
     } catch (e) { registered[names[sid] || sid] = { error: e.message }; }
   });
-  return Object.assign(result, { draft: 'created', sheetUrl: ss.getUrl(), title, pdf: pdf.name, pdfUrl: pdf.url, registered });
+  return Object.assign(result, { draft: 'created', draftId, sheetUrl: ss.getUrl(), sheetId: ss.getId(), title, pdf: pdf.name, pdfUrl: pdf.url, pdfId: pdf.id, registered });
 }
 
 // ----------------------------------------------------------------
@@ -6113,7 +9139,10 @@ function importSteraDailySales(dateStr, csvText) {
 // 対象となった日付は(スプレッドシート上に既存の行があってもなくても)まとめて上書きする——
 // 通常のimportSteraDailySalesと同じ「取り直し対応」の考え方を複数日分に拡張したもの。
 // ?action=importSteraDailySalesBulk(POST、{csvText})で実行。
-function importSteraDailySalesBulk(csvText) {
+function importSteraDailySalesBulk(csvText, opts) {
+  opts = opts || {};
+  let outOfRangeRows = 0;
+  const timeRows = [];
   const rows = Utilities.parseCsv(csvText);
   if (!rows.length) return { error: 'CSVが空です' };
   const hdrs = rows[0].map(String);
@@ -6139,6 +9168,8 @@ function importSteraDailySalesBulk(csvText) {
     const createdAt = String(r[idx['作成日時']] || '');
     const dateStr = _steraBusinessDateFromDateTime_(createdAt);
     if (!dateStr) { unparsedDateRows++; continue; }
+    // 一部しか入っていない営業日(CSVの期間の端)は取り込まない。入れると、その日の既存の行が端の分だけに置き換わってしまう
+    if ((opts.minDate && dateStr < opts.minDate) || (opts.maxDate && dateStr > opts.maxDate)) { outOfRangeRows++; continue; }
     const storeNameRaw = r[idx['店舗名']];
     const storeId = nameToId[normalize(storeNameRaw)];
     if (!storeId) { unmatchedStores[storeNameRaw] = true; continue; }
@@ -6148,6 +9179,7 @@ function importSteraDailySalesBulk(csvText) {
     const key = dateStr + '|' + storeId + '|' + prdId;
     totals[key] = (totals[key] || 0) + qty;
     amountTotals[key] = (amountTotals[key] || 0) + amount;
+    timeRows.push([dateStr, storeId, prdId, createdAt, qty]);   // 数の確認(stera_sales_times)用
   }
 
   const newRows = Object.keys(totals).map(key => {
@@ -6156,6 +9188,10 @@ function importSteraDailySalesBulk(csvText) {
   });
   const coveredDates = {};
   newRows.forEach(r => { coveredDates[r[0]] = true; });
+  if (opts.dryRun) {
+    return { ok: true, dryRun: true, datesCovered: Object.keys(coveredDates).sort(), rows: newRows.length, unparsedDateRows, outOfRangeRows,
+      unmatchedStores: Object.keys(unmatchedStores) };
+  }
 
   const dIdx = STERA_DAILY_COLS.indexOf('date');
   // 年またぎ対応(2026-09-12): 1回のCSV(直近3日プリセット等)に12/31と1/1が混在する年に1回のケースに
@@ -6183,13 +9219,42 @@ function importSteraDailySalesBulk(csvText) {
       sheet.getRange(2, 1, allRows.length, STERA_DAILY_COLS.length).setValues(allRows);
     }
   });
+  // 数の確認用に、注文の時刻も残す(失敗しても日ごとの取り込みは成功のまま返す)
+  let timeRowsWritten = 0, timeRowsError = '';
+  try { timeRowsWritten = _writeSteraSalesTimes_(timeRows, coveredDates); } catch (e) { timeRowsError = String(e.message || e); }
   return {
     ok: true,
     datesCovered: Object.keys(coveredDates).sort(),
     rows: newRows.length,
+    timeRows: timeRowsWritten,
+    timeRowsError,
     unparsedDateRows,
+    outOfRangeRows,
     unmatchedStores: Object.keys(unmatchedStores)
   };
+}
+
+// LINE WORKS Bot(selfcafe-automation の gas/gbp-photo-bot/SteraDaily.gs)が、ステラの注文詳細CSV(全店・数日分)を
+// 送ってくる入口(2026-11-20)。PC(Playwright)での取込み(2026-10-12 停止、CLAUDE.md 7.4)の置き換えで、PC が要らない。
+// 鍵は Amazon の通知と同じ GBP_PHOTO_BOT_API_KEY。minDate は CSV の期間の最初の暦日("YYYY-MM-DD")。
+// 取り込むのは「全部そろっている営業日」だけ: minDate の営業日(その日の AM4:30〜)から、きのうの営業日まで。
+// minDate の 0:00〜4:29 は前の営業日の端、いまの営業日はまだ途中なので、どちらも入れない(入れるとその日の行が端の分だけになる)。
+// dryRun なら書き込まず、何行・どの日が入るかだけ返す。
+function importSteraDailyFromBot(apiKey, csvText, minDate, dryRun) {
+  const key = PropertiesService.getScriptProperties().getProperty('GBP_PHOTO_BOT_API_KEY');
+  if (!key || apiKey !== key) return { error: 'unauthorized' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(minDate || ''))) return { error: 'minDate は YYYY-MM-DD で指定してください' };
+  const todayBiz = _steraBusinessDateFromDateTime_(Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'));
+  const t = new Date(todayBiz + 'T00:00:00Z');
+  t.setUTCDate(t.getUTCDate() - 1);
+  const maxDate = Utilities.formatDate(t, 'UTC', 'yyyy-MM-dd');
+  if (minDate > maxDate) return { ok: true, datesCovered: [], rows: 0, note: 'そろっている営業日がまだありません' };
+  const res = importSteraDailySalesBulk(csvText, { minDate: String(minDate), maxDate: maxDate, dryRun: !!dryRun });
+  res.minDate = String(minDate); res.maxDate = maxDate;
+  if (!dryRun && res.ok) {
+    try { res.finalizedCounts = _finalizeSteraCounts_(maxDate); } catch (e) { res.finalizeError = String(e.message || e); }
+  }
+  return res;
 }
 
 // storeId×prdId(単一)について、(fromDateExclusive, toDateInclusive]の範囲でstera_daily_salesの
@@ -6524,6 +9589,222 @@ function getSteraStockEstimate(storeId) {
 // 事故が再発するため、単一の情報源(このマッピング)から都度取得させる形にする。
 function getSteraProductGroups() {
   return STERA_SALES_MAPPING.filter(m => m.ourProducts.length > 1).map(m => ({ label: m.label, members: m.ourProducts }));
+}
+
+// ----------------------------------------------------------------
+// ステラ商品の数の確認(定数と販売数の突き合わせ) 2026-11-24、定数の形に 2026-11-25
+// ----------------------------------------------------------------
+// 塩川さん依頼(2026-11-20):「お菓子・アイスの万引きが多い。売れていないのに減っているとパートナーが気付けるようにしたい」。
+// 社長の案(2026-11-25):「陳列する商品ごとに定数を設ければ気付きやすい」。定数(棚に並べる数)は現場が決める(棚に何個置けるかは店で違うため)。
+// 店の画面(チェックシート › デイリーカウントの下)で、パートナーが補充のたびに「棚の残り」を入れ、棚を定数までそろえる。
+//   棚にあるはずの数 = 前回の補充後の数(ふつうは定数) − その後にステラで売れた数
+//   足りない数 = 棚にあるはずの数 − 棚の残り
+// 数えるのは棚だけ(バックヤードは数えない)なので、納品は計算に入らない。
+// 前回の記録の時刻から今回の時刻までを、ステラの注文の時刻(stera_sales_times)で分ける。ステラの販売数は毎朝の取り込み
+// (importSteraDailyFromBot)で入るので、記録した日の分は翌朝まで無い。そのため記録の直後は「仮」(status=pending)とし、
+// 翌朝の取り込みのあと _finalizeSteraCounts_ が確定(final)にする。
+// 最初の記録・棚の残りを入れなかった記録(定数を決めた/変えただけ)は基準(status=base)で、差は出さない。
+// 定数は記録の par 列に持つ(その商品のいちばん新しい記録の値が今の定数)。使う店は設定 stera_check_stores(store_id の配列)。
+// 水は補充数の入力が別にあるので対象外。補充したのに記録しないと、次の記録で「計算より多い」と出る。
+const STERA_CHECK_SETTING_KEY = 'stera_check_stores';
+const STERA_CHECK_SKIP_PRODUCTS = ['水'];
+const STERA_CHECK_DAILY_DAYS = 7;      // 画面に出す日ごとの販売数の日数
+const STERA_TIMES_KEEP_DAYS = 120;     // 注文の時刻を残す日数。これより前に記録したきりの商品は、次の記録が基準になる
+const SHEET_STERA_TIMES = 'stera_sales_times';
+const STERA_TIMES_COLS = ['date', 'store_id', 'prd_id', 'at', 'qty'];
+const SHEET_STERA_COUNT = 'stera_stock_count';
+const STERA_COUNT_COLS = ['id', 'store_id', 'prd_id', 'label', 'counted_at', 'remain', 'after', 'par', 'by', 'status', 'expected', 'diff',
+  'base_at', 'base_qty', 'sales_since', 'finalized_at'];
+
+function _steraCheckSheet_(name, cols, sheetId) {
+  const ss = SpreadsheetApp.openById(sheetId || INVENTORY_SHEET_ID);
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    try { sheet = ss.insertSheet(name); } catch (e) { sheet = ss.getSheetByName(name); if (!sheet) throw e; }
+  }
+  ensureHeaders(sheet, cols);
+  return sheet;
+}
+// シートが日付型に変えてしまった値・ISO形式も "YYYY-MM-DD HH:MM:SS"(日本時間)にそろえる
+function _steraTs_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+  const s = String(v === null || v === undefined ? '' : v);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) return Utilities.formatDate(d, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+  }
+  return s;
+}
+function _steraDateStr_(v) {
+  return v instanceof Date ? Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd') : String(v === null || v === undefined ? '' : v).slice(0, 10);
+}
+function _steraAddDays_(dateStr, n) {
+  const d = new Date(dateStr + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return Utilities.formatDate(d, 'UTC', 'yyyy-MM-dd');
+}
+function _steraNum_(v) { return (v === '' || v === null || v === undefined || !isFinite(Number(v))) ? null : Number(v); }
+function _steraCheckEnabled_(storeId) {
+  const list = _settingJson_(STERA_CHECK_SETTING_KEY, []);
+  return Array.isArray(list) && list.map(String).indexOf(String(storeId)) >= 0;
+}
+function _steraCheckGroups_() {
+  return STERA_SALES_MAPPING.filter(m => !m.ourProducts.some(n => STERA_CHECK_SKIP_PRODUCTS.indexOf(n) >= 0));
+}
+
+// 取り込みのたびに、注文1行ずつの時刻を stera_sales_times に残す(全店。CSV に入っている営業日の分は入れ替え、古い日は捨てる)
+function _writeSteraSalesTimes_(timeRows, coveredDates) {
+  const n = STERA_TIMES_COLS.length, dIdx = 0, aIdx = 3;
+  const cutoff = _steraAddDays_(Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'), -STERA_TIMES_KEEP_DAYS);
+  const bySheet = {};
+  timeRows.forEach(r => { const sid = _inventorySheetIdForPeriod_(r[dIdx]); (bySheet[sid] || (bySheet[sid] = [])).push(r); });
+  Object.keys(bySheet).forEach(sid => {
+    const sheet = _steraCheckSheet_(SHEET_STERA_TIMES, STERA_TIMES_COLS, sid);
+    const lastRow = sheet.getLastRow();
+    const kept = lastRow > 1
+      ? sheet.getRange(2, 1, lastRow - 1, n).getValues()
+          .map(row => { row[dIdx] = _steraDateStr_(row[dIdx]); row[aIdx] = _steraTs_(row[aIdx]); return row; })
+          .filter(row => row[dIdx] && !coveredDates[row[dIdx]] && row[dIdx] >= cutoff)
+      : [];
+    if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, n).clearContent();
+    const all = kept.concat(bySheet[sid]);
+    if (all.length) {
+      sheet.getRange(2, dIdx + 1, all.length, 1).setNumberFormat('@');
+      sheet.getRange(2, aIdx + 1, all.length, 1).setNumberFormat('@');
+      sheet.getRange(2, 1, all.length, n).setValues(all);
+    }
+  });
+  return timeRows.length;
+}
+
+// その店の、計算に要るもの(注文の時刻・これまでの記録)を1回ずつ読む
+function _steraCheckContext_(storeId) {
+  const nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+  const today = nowStr.slice(0, 10);
+  const cutoff = _steraAddDays_(today, -STERA_TIMES_KEEP_DAYS);
+  const ctx = { storeId: String(storeId), nowStr: nowStr, cutoff: cutoff, times: [], counts: [], latestDate: '' };
+  _steraSheetIdsForRange_(cutoff, today).forEach(sid => {
+    sheetRows(_steraCheckSheet_(SHEET_STERA_TIMES, STERA_TIMES_COLS, sid), STERA_TIMES_COLS).forEach(r => {
+      const d = _steraDateStr_(r.date);
+      if (d > ctx.latestDate) ctx.latestDate = d;
+      if (String(r.store_id) === ctx.storeId) ctx.times.push({ date: d, prd_id: String(r.prd_id), at: _steraTs_(r.at), qty: Number(r.qty) || 0 });
+    });
+    sheetRows(_steraCheckSheet_(SHEET_STERA_COUNT, STERA_COUNT_COLS, sid), STERA_COUNT_COLS).forEach(r => {
+      if (String(r.store_id) !== ctx.storeId) return;
+      r.counted_at = _steraTs_(r.counted_at);
+      if (r.counted_at) ctx.counts.push(r);
+    });
+  });
+  ctx.counts.sort((a, b) => (a.counted_at < b.counted_at ? 1 : a.counted_at > b.counted_at ? -1 : 0));   // 新しい順
+  return ctx;
+}
+function _steraRecords_(ctx, m) { return ctx.counts.filter(c => String(c.prd_id) === m.prdId); }
+
+// atStr("YYYY-MM-DD HH:MM:SS")の時点で棚にあるはずの数。その前の記録が無ければ null
+function _steraExpectedAt_(ctx, m, atStr) {
+  const prev = _steraRecords_(ctx, m).filter(c => c.counted_at < atStr && _steraNum_(c.after) !== null)[0];
+  if (!prev || prev.counted_at.slice(0, 10) < ctx.cutoff) return null;
+  const baseQty = _steraNum_(prev.after);
+  const sales = ctx.times.filter(t => t.prd_id === m.prdId && t.at > prev.counted_at && t.at <= atStr).reduce((s, t) => s + t.qty, 0);
+  return { baseAt: prev.counted_at, baseQty: baseQty, sales: sales, expected: baseQty - sales };
+}
+
+function _steraCheckView_(ctx) {
+  const todayBiz = _steraBusinessDateFromDateTime_(ctx.nowStr);
+  const days = [];
+  for (let i = STERA_CHECK_DAILY_DAYS; i >= 1; i--) days.push(_steraAddDays_(todayBiz, -i));
+  const groups = _steraCheckGroups_().map(m => {
+    const recs = _steraRecords_(ctx, m);
+    const last = recs.filter(c => String(c.status) !== 'base')[0];
+    const byDay = {};
+    ctx.times.forEach(t => { if (t.prd_id === m.prdId) byDay[t.date] = (byDay[t.date] || 0) + t.qty; });
+    return {
+      prdId: m.prdId, label: m.label, members: m.ourProducts,
+      daily: days.map(d => ({ date: d, qty: byDay[d] || 0 })),
+      par: recs.length ? _steraNum_(recs[0].par) : null,
+      base: _steraExpectedAt_(ctx, m, ctx.nowStr),
+      last: last ? { at: last.counted_at, remain: _steraNum_(last.remain), status: String(last.status || ''), expected: _steraNum_(last.expected), diff: _steraNum_(last.diff) } : null,
+    };
+  });
+  return { enabled: true, latestDate: ctx.latestDate, groups: groups };
+}
+
+// ?action=getSteraStockCheck&storeId=... 使わない店は {enabled:false}
+function getSteraStockCheck(storeId) {
+  if (!storeId) return { error: 'storeIdは必須です' };
+  storeId = _normalizeStoreId_(String(storeId));
+  if (!_steraCheckEnabled_(storeId)) return { enabled: false };
+  return _steraCheckView_(_steraCheckContext_(storeId));
+}
+
+// 補充の記録(POST {storeId, counts:[{prdId, remain, after, par}]})。remain=補充前の棚の残り、after=補充後の数(省くと定数)、
+// par=定数(決める・変えるときだけ)。返り値の view は記録後の画面用
+function saveSteraStockCount(storeId, counts, by) {
+  if (!storeId) return { error: 'storeIdは必須です' };
+  storeId = _normalizeStoreId_(String(storeId));
+  if (!_steraCheckEnabled_(storeId)) return { error: 'この店舗では使っていません' };
+  if (!Array.isArray(counts) || !counts.length) return { error: '数が入っていません' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { error: '混み合っています。少し待ってもう一度押してください' };
+  try {
+    const ctx = _steraCheckContext_(storeId);
+    const groups = _steraCheckGroups_();
+    const int = v => { const n = _steraNum_(v); return (n === null || n < 0) ? null : Math.round(n); };
+    const rows = [], seen = {}, noPar = [];
+    counts.forEach(c => {
+      const m = groups.find(x => x.prdId === String(c && c.prdId));
+      if (!m || seen[m.prdId]) return;
+      const remain = int(c.remain), afterIn = int(c.after), parIn = int(c.par);
+      if (remain === null && afterIn === null && parIn === null) return;
+      const recs = _steraRecords_(ctx, m);
+      const par = (parIn !== null && parIn > 0) ? parIn : (recs.length ? _steraNum_(recs[0].par) : null);
+      if (par === null || !(par > 0)) { noPar.push(m.label); return; }
+      seen[m.prdId] = true;
+      const after = afterIn !== null ? afterIn : Math.max(par, remain === null ? 0 : remain);
+      const e = remain !== null ? _steraExpectedAt_(ctx, m, ctx.nowStr) : null;
+      rows.push([Utilities.getUuid(), storeId, m.prdId, m.label, ctx.nowStr, remain === null ? '' : remain, after, par, String(by || ''),
+        e ? 'pending' : 'base', e ? e.expected : '', e ? e.expected - remain : '', e ? e.baseAt : '', e ? e.baseQty : '', e ? e.sales : '', e ? '' : ctx.nowStr]);
+    });
+    if (!rows.length) return { error: noPar.length ? '先に「並べる数」を決めてください（' + noPar.join('、') + '）' : '数が入っていません' };
+    const sheet = _steraCheckSheet_(SHEET_STERA_COUNT, STERA_COUNT_COLS);
+    const start = sheet.getLastRow() + 1;
+    ['counted_at', 'base_at', 'finalized_at'].forEach(c => sheet.getRange(start, STERA_COUNT_COLS.indexOf(c) + 1, rows.length, 1).setNumberFormat('@'));
+    sheet.getRange(start, 1, rows.length, STERA_COUNT_COLS.length).setValues(rows);
+    SpreadsheetApp.flush();
+    return { ok: true, saved: rows.length, pending: rows.filter(r => r[9] === 'pending').length, skippedNoPar: noPar,
+      view: _steraCheckView_(_steraCheckContext_(storeId)) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 毎朝の取り込みのあとに呼ぶ: 記録した日(営業日)の販売数が入った「仮」の記録を、記録の時刻までの販売数で計算し直して確定にする
+function _finalizeSteraCounts_(maxDate) {
+  const sheet = _steraCheckSheet_(SHEET_STERA_COUNT, STERA_COUNT_COLS);
+  if (sheet.getLastRow() <= 1) return 0;
+  const data = sheet.getDataRange().getValues();
+  const hdr = data[0].map(String), col = name => hdr.indexOf(name);
+  const ctxs = {};
+  let done = 0;
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][col('status')]) !== 'pending') continue;
+    const at = _steraTs_(data[i][col('counted_at')]);
+    const biz = _steraBusinessDateFromDateTime_(at);
+    if (!biz || biz > maxDate) continue;
+    const sid = _normalizeStoreId_(String(data[i][col('store_id')]));
+    const m = STERA_SALES_MAPPING.find(x => x.prdId === String(data[i][col('prd_id')]));
+    if (!m) continue;
+    const ctx = ctxs[sid] || (ctxs[sid] = _steraCheckContext_(sid));
+    const e = _steraExpectedAt_(ctx, m, at);
+    const remain = _steraNum_(data[i][col('remain')]);
+    const set = (name, v) => sheet.getRange(i + 1, col(name) + 1).setValue(v);
+    const ok = e && remain !== null;
+    if (ok) { set('expected', e.expected); set('diff', e.expected - remain); set('sales_since', e.sales); }
+    set('status', ok ? 'final' : 'base');
+    sheet.getRange(i + 1, col('finalized_at') + 1).setNumberFormat('@').setValue(Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'));
+    done++;
+  }
+  return done;
 }
 
 // ----------------------------------------------------------------
@@ -7155,13 +10436,16 @@ function createLineWorksJWT_() {
 // （2026-07-24、発注・出勤・休み申請など全通知でJWT署名＋認証リクエストの往復が毎回発生し
 // 保存操作の応答が遅く感じられるとの指摘を受けて追加）。失効していた場合はsendLineWorksNotification
 // 側で401検知時に自動で取り直すので、キャッシュが古くても実害は無い
+// 2026-11-04: 「社内ポータル通知」Botを塩川用Botに統合（LW_BOT_ID等を塩川用Botのアプリの値に差し替え）。
+// 差し替え直後に前のアプリのトークンを使い回さないよう、キャッシュのキーにClient IDを含める
 function getLineWorksAccessToken_(forceRefresh) {
   var cache = CacheService.getScriptCache();
+  var props = PropertiesService.getScriptProperties();
+  var cacheKey = 'LW_ACCESS_TOKEN_' + props.getProperty('LW_CLIENT_ID');
   if (!forceRefresh) {
-    var cached = cache.get('LW_ACCESS_TOKEN');
+    var cached = cache.get(cacheKey);
     if (cached) return cached;
   }
-  var props = PropertiesService.getScriptProperties();
   var jwt = createLineWorksJWT_();
   var payload = 'assertion=' + encodeURIComponent(jwt)
     + '&grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')
@@ -7174,15 +10458,18 @@ function getLineWorksAccessToken_(forceRefresh) {
     payload: payload
   });
   var token = JSON.parse(res.getContentText()).access_token;
-  try { cache.put('LW_ACCESS_TOKEN', token, 3000); } catch (e) {} // 50分。CacheServiceの上限21600秒以内
+  try { cache.put(cacheKey, token, 3000); } catch (e) {} // 50分。CacheServiceの上限21600秒以内
   return token;
 }
 
 // channelIdOverrideを渡すとそのチャンネルへ、省略時は従来通りLW_CHANNEL_ID（発注等の既定チャンネル）へ送信する
+// 2026-11-04: 社長依頼で「社内ポータル通知」Botの役割を塩川用Botに統合。まず塩川用Bot(action 'portalNotify')に頼み、
+// 送れなかったとき(塩川用Botがまだそのグループにいない等)だけ、今まで通り「社内ポータル通知」Botで送る
 function sendLineWorksNotification(message, channelIdOverride) {
   var props = PropertiesService.getScriptProperties();
   var botId     = props.getProperty('LW_BOT_ID');
   var channelId = channelIdOverride || props.getProperty('LW_CHANNEL_ID');
+  if (_sendViaOwnerBot_(channelId, message)) return;
   var url = 'https://www.worksapis.com/v1.0/bots/' + botId + '/channels/' + channelId + '/messages';
   var body = JSON.stringify({content: {type: 'text', text: message}});
   var token = getLineWorksAccessToken_();
@@ -7201,6 +10488,42 @@ function sendLineWorksNotification(message, channelIdOverride) {
       payload: body
     });
   }
+}
+
+function _sendViaOwnerBot_(channelId, message) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
+    if (!url || !apiKey || !channelId) return false;
+    var res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ action: 'portalNotify', apiKey: apiKey, channelId: channelId, text: message }) });
+    var out = {};
+    try { out = JSON.parse(res.getContentText()); } catch (e) {}
+    if (!out.ok) console.warn('塩川用Botで送れず、社内ポータル通知Botで送ります: ' + (out.error || res.getResponseCode()));
+    return !!out.ok;
+  } catch (e) { console.warn('塩川用Botへの依頼に失敗: ' + e.message); return false; }
+}
+
+// 通知先のグループ（スクリプト プロパティの LW_CHANNEL_ID〜）すべてに、塩川用Botが入っているかを確かめる（送らない。2026-11-04）。
+// 「入っていない」と出たグループには LINE WORKS で塩川用Botを招待する。全部「OK」なら社内ポータル通知Botは外してよい
+function checkOwnerBotChannels() {
+  var props = PropertiesService.getScriptProperties();
+  var url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
+  var all = props.getProperties(), seen = {}, lines = [];
+  Object.keys(all).filter(function (k) { return /^LW_CHANNEL_ID/.test(k) && all[k]; }).sort().forEach(function (k) {
+    var ch = all[k];
+    if (seen[ch]) { lines.push(k + ': ' + seen[ch] + ' と同じグループ'); return; }
+    seen[ch] = k;
+    var out = {};
+    try {
+      var res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify({ action: 'portalNotify', apiKey: apiKey, channelId: ch, checkOnly: true }) });
+      out = JSON.parse(res.getContentText());
+    } catch (e) { out = { ok: false, error: e.message }; }
+    lines.push(k + ': ' + (out.ok ? 'OK（塩川用Botが入っている）' : '入っていない・確認できない（' + (out.error || '') + '）'));
+  });
+  console.log(lines.join('\n'));
+  return lines;
 }
 
 function testLineWorksNotification() {
@@ -7810,6 +11133,41 @@ function testNotify() {
   notifyNewOrder_('shibuya');
 }
 
+// ===== 納品済みの押し忘れ(2026-10-29 塩川さん「漏れを完全に防止したい」) =====
+// 店の画面は、納品予定日を過ぎた(予定日が無ければ発注日から DELIVERY_ASK_DAYS_NO_DATE 日たった)品を「届きましたか？」と
+// 答えるまで聞く(index.html の overdueDeliveryRows)。ここはその先: 納品予定日(無ければ発注日+5日)から
+// DELIVERY_OVERDUE_NOTIFY_DAYS 日たっても納品済みになっていない品を、毎朝(sendDailyOrderNotification)塩川用Botへ店ごとの一覧で送る。
+// 配送の遅れか押し忘れかを本部が確かめるため。index.html の同名の定数とそろえる
+const DELIVERY_ASK_DAYS_NO_DATE = 5;
+const DELIVERY_OVERDUE_NOTIFY_DAYS = 3;
+// この日より前に発注した品は対象外(古い未納品まで出ると混乱するため。2026-10-29 塩川さん)。index.html の同名の定数とそろえる
+const DELIVERY_CHECK_FROM = '2026-10-29';
+function _overdueDeliveryRows_(asOf) {
+  const addDays = (d, n) => Utilities.formatDate(new Date(new Date(d + 'T00:00:00+09:00').getTime() + n * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd');
+  return getOrders().filter(r => r.product && !r.denied && _dateStr(r.order_date) && _dateStr(r.order_date) >= DELIVERY_CHECK_FROM).map(r => {
+    const due = _dateStr(r.delivery_date) || addDays(_dateStr(r.order_date), DELIVERY_ASK_DAYS_NO_DATE);
+    return Object.assign({}, r, { _due: due, _notifyFrom: addDays(due, DELIVERY_OVERDUE_NOTIFY_DAYS) });
+  }).filter(r => r._notifyFrom <= asOf);
+}
+function notifyOverdueDeliveries_() {
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const rows = _overdueDeliveryRows_(today);
+  if (!rows.length) return { ok: true, count: 0 };
+  const names = _storeNames_(), by = {}, qtyMeta = _productMeta_();
+  rows.forEach(r => { (by[r.store_id] = by[r.store_id] || []).push(r); });
+  const lines = ['【納品済みになっていない品】納品予定日から' + DELIVERY_OVERDUE_NOTIFY_DAYS + '日以上たっても、店で「納品済み」が押されていません。',
+    '届いていないのか、押し忘れかを店に確かめてください。', ''];
+  Object.keys(by).sort((a, b) => String(names[a] || a).localeCompare(String(names[b] || b), 'ja')).forEach(sid => {
+    lines.push('■ ' + (names[sid] || sid) + (_isFcStore_(sid) ? '（FC）' : ''));
+    by[sid].sort((a, b) => a._due.localeCompare(b._due)).forEach(r =>
+      lines.push('  ・' + (r.label || r.product) + ' ' + _orderQtyText_(r, qtyMeta) +
+        '（発注 ' + _dateStr(r.order_date) + '／' + (_dateStr(r.delivery_date) ? '納品予定 ' + _dateStr(r.delivery_date) : '納品予定日なし') + '）'));
+    lines.push('');
+  });
+  sendBugReportToOwnerBot_(lines.join('\n').slice(0, 1900));
+  return { ok: true, count: rows.length, stores: Object.keys(by).length };
+}
+
 function sendDailyOrderNotification() {
   purgeOldLostItems(); // 忘れ物の30日経過削除は読み取りのたびではなく、この日次バッチでのみ行う
   // 納品履歴の30日経過削除も同様、読み取りのたびではなくここでのみ行う。DELIVERY_HISTORY_SHEET_IDが
@@ -7818,6 +11176,8 @@ function sendDailyOrderNotification() {
   // 納品の記録（delivery_history）は発注履歴・原価・消費量の元にするので消さない（2026-10-15 塩川さん。以前は30日で消していた）
   try { purgeOldMachinePhotos(); } catch (e) { console.error('purgeOldMachinePhotos error:', e.message); }
   try { sendMachinePhotoReminder(); } catch (e) { console.error('sendMachinePhotoReminder error:', e.message); }
+  try { notifyOverdueDeliveries_(); } catch (e) { console.error('notifyOverdueDeliveries_ error:', e.message); }
+  try { notifyOverdueTransfers_(); } catch (e) { console.error('notifyOverdueTransfers_ error:', e.message); }
   // 「◯◯エリアにて発注依頼があります。」の毎朝のチャンネル通知は 2026-10-14 にやめた（全体の会話には不要）。
   // 発注依頼は入った時点で塩川用Botへ1:1で届く（_withAmazonOrderNotify_）
 }
@@ -7863,6 +11223,8 @@ function computeAttendanceTargetDays_(schedule, now, leaveDatesSet) {
 }
 
 function sendDailyAttendanceCheck() {
+  // 試験運用の管理表(ガイダンスの受講状況)の毎朝の更新。失敗しても業務開始の確認は止めない
+  try { syncOnboardingTrackSheet(); } catch (e) { console.error('syncOnboardingTrackSheet error:', e.message); }
   const settings = getSettings();
   const settingVal = key => { const s = settings.find(x => x.key === key); return s ? s.value : null; };
   const enabledStores = JSON.parse(settingVal('attendance_enabled_stores') || '[]');
@@ -9071,4 +12433,474 @@ function setInvoiceMonthlyTriggers() {
   });
   ScriptApp.newTrigger('sendInvoiceMonthStartNotice').timeBased().onMonthDay(1).atHour(9).inTimezone('Asia/Tokyo').create();
   ScriptApp.newTrigger('sendInvoiceReminder').timeBased().onMonthDay(3).atHour(9).inTimezone('Asia/Tokyo').create();
+}
+
+// ================================================================
+// 業務委託契約書の電子締結（最小版、2026-11-17）
+// 設計: selfcafe-automation の docs/partner-contract-design.md（立会人型）。パートナー請求書とは切り離して先に入れる。
+//
+// 流れ: 本部が契約書（Google ドキュメント／Word）を登録 → 写しを固定して PDF と指紋（SHA-256）を記録 →
+//   相手に専用リンクを渡す（メールまたは LINE 等）→ 相手はスマホで本文を読み、チェック・氏名・
+//   登録メールに届く6桁の確認コードで同意 → 本部が承認 → 「締結の記録」のページを足した締結済み PDF を保存し、双方へメール。
+// 契約書の本文・相手の名前はコードに書かない（リポジトリが公開のため）。データは専用のスプレッドシートと Drive フォルダに置き、
+// その ID はスクリプトプロパティ CONTRACT_CFG（JSON 1個: {db, folder}）に入れる（contractSetup で保存。メインのシートには置かない）。
+// 相手の画面（contract.html）はポータルのログインなしで開くので、相手用の action はリンクの合言葉（token）で確かめる。
+// PDF づくりに時間がかかるので、doPost 全体のロックは取らずに処理する（シートへの書き込みのときだけロック）。
+// ================================================================
+const CONTRACT_ADMIN_ACTIONS = ['contractSetup', 'contractList', 'contractCreate', 'contractSendLink', 'contractApprove', 'contractCancel', 'contractEvents', 'contractAddStaff'];
+const CONTRACT_PUBLIC_ACTIONS = ['contractOpen', 'contractSendCode', 'contractAgree', 'contractPdf'];
+const SHEET_CONTRACTS = 'contracts';
+const CONTRACT_COLS = ['id', 'status', 'title', 'partner_name', 'email', 'store_id', 'doc_id', 'pdf_id', 'pdf_sha256', 'token',
+  'created_at', 'created_by', 'sent_at', 'opened_at', 'agreed_at', 'agreed_name', 'agreed_ua', 'approved_at', 'approved_by',
+  'signed_pdf_id', 'signed_sha256', 'canceled_at', 'note'];
+// status: sent（相手の同意待ち）| agreed（相手が同意・本部の承認待ち）| signed（締結済み）| canceled（取り消し）
+const SHEET_CONTRACT_EVENTS = 'contract_events'; // 追記だけの記録
+const CONTRACT_EVENT_COLS = ['at', 'contract_id', 'event', 'actor', 'detail'];
+const CONTRACT_PAGE_URL = 'https://selfcafe.github.io/internal-web-system/contract.html';
+const CONTRACT_CODE_SEC = 600;        // 確認コードの有効時間（10分）
+const CONTRACT_CODE_TRIES = 5;        // 確認コードの入力まちがいの上限（超えたら送り直し）
+const CONTRACT_FROM_NAME = 'セルフカフェ本部';
+
+// 速くするための工夫（2026-11-18。一覧に約5秒かかっていた）:
+//  ・設定と台帳のスプレッドシートは、1回の呼び出しの中で1度だけ読む・開く（_contractMemo_）
+//  ・契約書の一覧・店の住所・社員・本文の HTML はキャッシュ（6時間）に置き、読むだけの呼び出しでは台帳を開かない。
+//    台帳に書いたらその場で消す。書き込み（ロックの中）では必ず台帳を読み直す（古い内容で上書きしないため）
+const _contractMemo_ = {};
+const CONTRACT_CACHE_SEC = 21600;
+function _contractCacheGet_(key) {
+  try { const v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+}
+function _contractCachePut_(key, value) {
+  try { const s = JSON.stringify(value); if (s.length < 95000) CacheService.getScriptCache().put(key, s, CONTRACT_CACHE_SEC); } catch (e) {} // 1件100KBまで。超えたら毎回読む
+}
+function _contractCacheDrop_(keys) { try { CacheService.getScriptCache().removeAll(keys); } catch (e) {} }
+
+function _contractCfg_() {
+  if (_contractMemo_.cfg) return _contractMemo_.cfg;
+  const raw = PropertiesService.getScriptProperties().getProperty('CONTRACT_CFG');
+  let cfg = null;
+  try { cfg = raw ? JSON.parse(raw) : null; } catch (e) {}
+  if (!cfg || !cfg.db || !cfg.folder) throw new Error('電子契約の保存先が未設定です（contractSetup）');
+  return (_contractMemo_.cfg = cfg);
+}
+function _contractSheet_(name, cols) {
+  const ss = _contractMemo_.ss || (_contractMemo_.ss = SpreadsheetApp.openById(_contractCfg_().db));
+  const sh = ss.getSheetByName(name) || ss.insertSheet(name);
+  if (sh.getLastRow() === 0) sh.appendRow(cols);
+  return sh;
+}
+function _contractRows_() {
+  if (!_contractMemo_.inLock) { const cached = _contractCacheGet_('ctr_rows'); if (cached) return cached; }
+  const sh = _contractSheet_(SHEET_CONTRACTS, CONTRACT_COLS);
+  const v = sh.getDataRange().getValues();
+  const rows = v.slice(1).map((r, i) => { const o = { _row: i + 2 }; CONTRACT_COLS.forEach((c, j) => { o[c] = contractStamp_(r[j]); }); return o; });
+  if (!_contractMemo_.inLock) _contractCachePut_('ctr_rows', rows);
+  return rows;
+}
+function _contractSave_(c) {
+  const sh = _contractSheet_(SHEET_CONTRACTS, CONTRACT_COLS);
+  const row = CONTRACT_COLS.map(k => c[k] == null ? '' : contractStamp_(c[k]));
+  if (c._row) sh.getRange(c._row, 1, 1, CONTRACT_COLS.length).setValues([row]); else sh.appendRow(row);
+  _contractCacheDrop_(['ctr_rows']);
+}
+function _contractEvent_(id, event, actor, detail) {
+  _contractSheet_(SHEET_CONTRACT_EVENTS, CONTRACT_EVENT_COLS).appendRow([contractStamp_(new Date()), id, event, actor || '', detail || '']);
+}
+// 日時は日本時間の文字（「2026-11-17 23:45:31 JST」）にしてシートへ入れる。日付の値のまま入れると、台帳のスプレッドシートの
+// タイムゾーンしだいで読み戻したときに時刻がずれる（2026-11-17、8時間ずれた）。「 JST」を付けるのはシートが日付に変えないため
+function contractStamp_(v) {
+  return Object.prototype.toString.call(v) === '[object Date]' ? Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss') + ' JST' : v;
+}
+function _contractLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('ただいま混み合っています。少し待ってからもう一度お試しください。');
+  _contractMemo_.inLock = true; // ロックの中では必ず台帳を読み直す
+  try { return fn(); } finally { _contractMemo_.inLock = false; lock.releaseLock(); }
+}
+function _contractSha256_(blob) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, blob.getBytes()).map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+}
+// 画面・記録に出す日時（日本時間）。シートには文字で入っている（contractStamp_）
+function _contractTime_(d) {
+  if (!d) return '';
+  if (typeof d === 'string') return d.replace(/ JST$/, '');
+  return Utilities.formatDate(new Date(d), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+}
+
+// ---- シートを触らない計算（テスト scripts/test_partner_contract.js） ----
+// 氏名の照合用：空白（全角・半角）を除く
+function contractNormName_(s) { return String(s == null ? '' : s).replace(/[\s　]/g, ''); }
+// 契約番号: C-yyyyMMdd-NNN（その日の連番）
+function contractNextId_(existingIds, ymd) {
+  const prefix = 'C-' + ymd + '-';
+  let max = 0;
+  (existingIds || []).forEach(id => { if (String(id).indexOf(prefix) === 0) max = Math.max(max, Number(String(id).slice(prefix.length)) || 0); });
+  return prefix + ('00' + (max + 1)).slice(-3);
+}
+// URL から Drive のファイル ID を取り出す（ID だけでも可）
+function contractFileIdFromUrl_(s) {
+  s = String(s || '').trim();
+  const m = s.match(/\/d\/([A-Za-z0-9_-]{20,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{20,})/);
+  if (m) return m[1];
+  return /^[A-Za-z0-9_-]{20,}$/.test(s) ? s : '';
+}
+// メールアドレスを伏せる（相手の画面に出す用）: ab***@example.com
+function contractMaskEmail_(e) {
+  const m = String(e || '').match(/^([^@]+)@(.+)$/);
+  if (!m) return '';
+  return m[1].slice(0, 2) + '***@' + m[2];
+}
+// 登録内容の確認。誤りの文言を返す
+function contractValidateNew_(p) {
+  const e = [];
+  const s = k => String(p[k] == null ? '' : p[k]).trim();
+  if (!contractNormName_(p.partnerName)) e.push('相手の氏名（社名）を入れてください');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s('email'))) e.push('相手のメールアドレスを正しく入れてください');
+  if (p.useTemplate) {
+    // ひな形から作る: 店・店の住所・相手の住所・報酬・頻度・契約日が要る
+    if (!s('storeId')) e.push('店名を選んでください');
+    if (!s('storeAddress')) e.push('店の住所を入れてください');
+    if (!s('partnerAddress')) e.push('相手の住所を入れてください');
+    if (!(Number(p.fee) > 0) || Math.floor(Number(p.fee)) !== Number(p.fee)) e.push('報酬（月額・税込）を円で入れてください');
+    if (!s('frequency')) e.push('業務の頻度を入れてください（例: 週7回）');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s('contractDate'))) e.push('契約日を選んでください');
+  } else {
+    if (!s('title')) e.push('契約書の名前を入れてください');
+    if (!contractFileIdFromUrl_(p.docUrl)) e.push('契約書（Google ドキュメントか Word）の URL を入れてください');
+  }
+  if (!s('by')) e.push('作成する人を選んでください');
+  return e;
+}
+// ひな形の差し込み欄 {{…}} に入れる値。storeName は店の表示名（「セルフカフェ」「店」を付けない形）
+function contractTemplateValues_(p, storeName) {
+  const d = String(p.contractDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return {
+    '店舗名': String(storeName || '').replace(/^セルフカフェ/, '').replace(/店$/, ''),
+    '店舗住所': String(p.storeAddress || '').trim(),
+    '頻度': String(p.frequency || '').trim(),
+    '報酬': Number(p.fee).toLocaleString('en-US'),
+    '契約日': d ? Number(d[1]) + '年' + Number(d[2]) + '月' + Number(d[3]) + '日' : '',
+    '乙住所': String(p.partnerAddress || '').trim(),
+    '乙氏名': String(p.partnerName || '').trim(),
+  };
+}
+// 同意の確認。誤りの文言を返す（空なら OK）
+function contractValidateAgree_(c, p, expectedCode) {
+  if (!c) return 'リンクが正しくありません。本部に確認してください';
+  if (c.status === 'canceled') return 'この契約書は取り消されています。本部に確認してください';
+  if (c.status !== 'sent') return 'この契約書はすでに同意済みです';
+  if (!p.checkRead || !p.checkAgree) return '2つのチェックを入れてください';
+  if (contractNormName_(p.name) !== contractNormName_(c.partner_name)) return '氏名が契約書の名前と違います。契約書に書かれた氏名（社名）をそのまま入力してください';
+  if (!expectedCode) return '確認コードの有効時間が切れました。「確認コードを送る」を押し直してください';
+  if (String(p.code || '').trim() !== String(expectedCode)) return '確認コードが違います';
+  return '';
+}
+
+// ---- 本部（管理者・スクリプトの鍵だけが呼べる） ----
+// 保存先（専用スプレッドシートと Drive フォルダ）の ID を保存する。selfcafe-automation のスクリプトから1回だけ呼ぶ
+function contractSetup_(p) {
+  if (!contractFileIdFromUrl_(p.db) || !contractFileIdFromUrl_(p.folder)) return { error: 'db と folder の ID が要ります' };
+  SpreadsheetApp.openById(p.db); DriveApp.getFolderById(p.folder); // 開けることを確かめる
+  const cfg = { db: p.db, folder: p.folder };
+  // template: ひな形（差し込み欄 {{店舗名}} などを入れた Google ドキュメント）。無くても動く（文書の URL で登録する形だけになる）
+  if (p.template) { if (!contractFileIdFromUrl_(p.template)) return { error: 'template の ID が正しくありません' }; DocumentApp.openById(p.template); cfg.template = p.template; }
+  PropertiesService.getScriptProperties().setProperty('CONTRACT_CFG', JSON.stringify(cfg));
+  _contractMemo_.cfg = null; _contractMemo_.ss = null; _contractCacheDrop_(['ctr_rows', 'ctr_stores', 'ctr_staff']);
+  _contractSheet_(SHEET_CONTRACTS, CONTRACT_COLS); _contractSheet_(SHEET_CONTRACT_EVENTS, CONTRACT_EVENT_COLS);
+  _contractSheet_(SHEET_CONTRACT_STORES, CONTRACT_STORE_COLS); _contractSheet_(SHEET_CONTRACT_STAFF, CONTRACT_STAFF_COLS);
+  return { ok: true, template: !!cfg.template };
+}
+
+// 台帳の stores タブ（店の住所。selfcafe-automation の portal_contract.py stores が HP から入れる）と staff タブ（本部の社員）
+const SHEET_CONTRACT_STORES = 'stores';
+const CONTRACT_STORE_COLS = ['store_id', 'name', 'address'];
+const SHEET_CONTRACT_STAFF = 'staff';
+const CONTRACT_STAFF_COLS = ['name'];
+function _contractStores_() {
+  const cached = _contractCacheGet_('ctr_stores');
+  if (cached) return cached;
+  const out = {};
+  _contractSheet_(SHEET_CONTRACT_STORES, CONTRACT_STORE_COLS).getDataRange().getValues().slice(1)
+    .forEach(r => { if (r[0]) out[String(r[0])] = { name: String(r[1] || ''), address: String(r[2] || '') }; });
+  _contractCachePut_('ctr_stores', out);
+  return out;
+}
+function _contractStaff_() {
+  if (!_contractMemo_.inLock) { const cached = _contractCacheGet_('ctr_staff'); if (cached) return cached; }
+  const list = _contractSheet_(SHEET_CONTRACT_STAFF, CONTRACT_STAFF_COLS).getDataRange().getValues().slice(1).map(r => String(r[0] || '').trim()).filter(Boolean);
+  if (!_contractMemo_.inLock) _contractCachePut_('ctr_staff', list);
+  return list;
+}
+// 本部の社員を一覧に足す（作成する人・承認する人の選択肢）
+function contractAddStaff_(p) {
+  const name = String(p.name || '').trim();
+  if (!name || name.length > 30) return { error: '名前を入れてください' };
+  return _contractLock_(() => {
+    const list = _contractStaff_();
+    if (list.indexOf(name) < 0) { _contractSheet_(SHEET_CONTRACT_STAFF, CONTRACT_STAFF_COLS).appendRow([name]); list.push(name); _contractCacheDrop_(['ctr_staff']); }
+    return { ok: true, staff: list };
+  });
+}
+
+function _contractPublicRow_(c) {
+  return { id: c.id, status: c.status, title: c.title, partner_name: c.partner_name, email: c.email, store_id: c.store_id,
+    link: CONTRACT_PAGE_URL + '?k=' + c.token, created_at: _contractTime_(c.created_at), created_by: c.created_by, sent_at: _contractTime_(c.sent_at),
+    pdf_sha256: c.pdf_sha256 || '', signed_sha256: c.signed_sha256 || '',
+    opened_at: _contractTime_(c.opened_at), agreed_at: _contractTime_(c.agreed_at), agreed_name: c.agreed_name,
+    approved_at: _contractTime_(c.approved_at), approved_by: c.approved_by, note: c.note,
+    pdf_url: c.pdf_id ? 'https://drive.google.com/file/d/' + c.pdf_id + '/view' : '',
+    signed_pdf_url: c.signed_pdf_id ? 'https://drive.google.com/file/d/' + c.signed_pdf_id + '/view' : '' };
+}
+// p.lite: 一覧だけ返す（店の住所・社員は画面が覚えているので送らない）。p.refresh: キャッシュを捨てて台帳から読み直す（台帳を手で直したとき・店の住所を入れ直したとき）
+function contractList_(p) {
+  p = p || {};
+  if (p.refresh) _contractCacheDrop_(['ctr_rows', 'ctr_stores', 'ctr_staff']);
+  let rows;
+  try { rows = _contractRows_(); } catch (e) { return { ok: true, ready: false, contracts: [], message: e.message }; }
+  rows.sort((a, b) => String(b.id).localeCompare(String(a.id)));
+  const out = { ok: true, ready: true, contracts: rows.map(_contractPublicRow_) };
+  if (!p.lite) Object.assign(out, { stores: _contractStores_(), staff: _contractStaff_(), hasTemplate: !!_contractCfg_().template });
+  return out;
+}
+
+// 契約書を登録する: 元の文書を Google ドキュメントの写しにして固定 → PDF と指紋を記録 → 相手用のリンクを作る
+function contractCreate_(p) {
+  const errors = contractValidateNew_(p);
+  if (errors.length) return { errors: errors };
+  const cfg = _contractCfg_();
+  if (p.useTemplate) {
+    if (!cfg.template) return { error: 'ひな形が登録されていません。文書の URL で登録してください' };
+    p.title = '業務委託契約書';
+  }
+  const srcId = p.useTemplate ? cfg.template : contractFileIdFromUrl_(p.docUrl);
+  const ymd = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd');
+  const id = _contractLock_(() => {
+    const cid = contractNextId_(_contractRows_().map(r => r.id), ymd);
+    _contractSave_({ id: cid, status: 'creating', title: String(p.title).trim(), created_at: new Date(), created_by: String(p.by).trim() }); // 番号を先に押さえる
+    return cid;
+  });
+  const fail = msg => { _contractLock_(() => { const c = _contractRows_().find(r => r.id === id); if (c) { c.status = 'canceled'; c.note = '作成に失敗: ' + msg; c.canceled_at = new Date(); _contractSave_(c); } }); return { error: msg }; };
+  // Word でも Google ドキュメントでも、Google ドキュメントの写しにする（Drive API の copy で変換）
+  const res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + srcId + '/copy?supportsAllDrives=true&fields=id', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    payload: JSON.stringify({ name: id + '_' + String(p.title).trim() + '_本文（固定・編集しない）', parents: [cfg.folder], mimeType: 'application/vnd.google-apps.document' }),
+  });
+  if (res.getResponseCode() !== 200) return fail('契約書の文書を開けませんでした。selfcafe001 から見られる Google ドキュメントか Word の URL か確かめてください（' + res.getResponseCode() + '）');
+  const docId = JSON.parse(res.getContentText()).id;
+  if (p.useTemplate) {
+    // ひな形の差し込み欄 {{店舗名}} などを埋める。埋め残しがあれば止める（欄の名前の打ちまちがい・ひな形の直し漏れ）
+    const stores = _contractStores_();
+    const values = contractTemplateValues_(p, (stores[p.storeId] && stores[p.storeId].name) || (_storeNames_()[p.storeId] || ''));
+    if (!values['店舗名']) { DriveApp.getFileById(docId).setTrashed(true); return fail('店の名前が分かりません'); }
+    const doc = DocumentApp.openById(docId), body = doc.getBody();
+    Object.keys(values).forEach(k => body.replaceText('\\{\\{' + k + '\\}\\}', String(values[k]).replace(/\\/g, '\\\\').replace(/\$/g, '\\$')));
+    const left = body.getText().match(/\{\{[^}]*\}\}/g);
+    doc.saveAndClose();
+    if (left) { DriveApp.getFileById(docId).setTrashed(true); return fail('ひな形に埋められない欄があります: ' + left.join(' ')); }
+  }
+  const pdfBlob = DriveApp.getFileById(docId).getAs('application/pdf').setName(id + '_' + String(p.title).trim() + '_送付版.pdf');
+  const pdf = DriveApp.getFolderById(cfg.folder).createFile(pdfBlob);
+  const c = _contractLock_(() => {
+    const row = _contractRows_().find(r => r.id === id);
+    Object.assign(row, { status: 'sent', partner_name: String(p.partnerName).trim(), email: String(p.email).trim(), store_id: p.storeId || '',
+      doc_id: docId, pdf_id: pdf.getId(), pdf_sha256: _contractSha256_(pdf.getBlob()), token: Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''),
+      note: String(p.note || '').trim() });
+    _contractSave_(row);
+    _contractEvent_(id, '作成', row.created_by, '指紋 ' + row.pdf_sha256);
+    return row;
+  });
+  return { ok: true, contract: _contractPublicRow_(c) };
+}
+
+// 相手にリンクをメールで送る（LINE 等で渡すときは使わなくてよい）
+function contractSendLink_(p) {
+  const c = _contractRows_().find(r => r.id === p.id);
+  if (!c) return { error: '契約書が見つかりません' };
+  if (c.status !== 'sent') return { error: '同意待ちの契約書だけ送れます' };
+  GmailApp.sendEmail(c.email, '【セルフカフェ】業務委託契約書のご確認のお願い',
+    c.partner_name + ' 様\n\nセルフカフェ本部です。\n業務委託契約書をお送りします。下のリンクを開き、内容をご確認のうえ、同意の操作をお願いいたします。\n\n'
+    + CONTRACT_PAGE_URL + '?k=' + c.token + '\n\n'
+    + '・同意の操作の途中で、このメールアドレスに6桁の確認コードが届きます。\n・このリンクはご本人専用です。ほかの方に転送しないでください。\n・ご不明な点は本部までご連絡ください。\n\nセルフカフェ株式会社',
+    { name: CONTRACT_FROM_NAME });
+  _contractLock_(() => { const row = _contractRows_().find(r => r.id === p.id); row.sent_at = new Date(); _contractSave_(row); _contractEvent_(c.id, 'リンクをメールで送付', String(p.by || ''), contractMaskEmail_(c.email)); });
+  return { ok: true };
+}
+
+// 本部の承認（締結）: 固定した写しの後ろに「締結の記録」を足して PDF にし、双方へメールで送る
+function contractApprove_(p) {
+  const by = String(p.by || '').trim();
+  if (!by) return { error: '承認する人の名前を入れてください' };
+  const c = _contractRows_().find(r => r.id === p.id);
+  if (!c) return { error: '契約書が見つかりません' };
+  if (c.status !== 'agreed') return { error: '相手が同意した契約書だけ承認できます（今の状態: ' + c.status + '）' };
+  const cfg = _contractCfg_();
+  // 相手が同意した PDF が書き換わっていないことを確かめる
+  if (_contractSha256_(DriveApp.getFileById(c.pdf_id).getBlob()) !== c.pdf_sha256) return { error: '送付版の PDF が変わっています。締結できません（指紋が一致しません）' };
+  const now = new Date();
+  const doc = DocumentApp.openById(c.doc_id);
+  const body = doc.getBody();
+  body.appendPageBreak();
+  body.appendParagraph('締結の記録').setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  body.appendParagraph('この契約書は、セルフカフェ社内ポータルの電子締結により、下記のとおり締結されました。');
+  const t = body.appendTable([
+    ['契約番号', c.id], ['契約書の名前', c.title], ['締結日', Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy年M月d日')],
+    ['乙（受託者）', c.partner_name],
+    ['乙の同意', _contractTime_(c.agreed_at) + '　入力した氏名: ' + c.agreed_name],
+    ['乙の本人確認', '専用リンク、および登録メールアドレス（' + c.email + '）へ送った確認コードの入力'],
+    ['乙の端末', String(c.agreed_ua || '').slice(0, 200)],
+    ['甲（委託者）', 'セルフカフェ株式会社'],
+    ['甲の承認', _contractTime_(now) + '　承認者: ' + by],
+    ['送付版 PDF の指紋（SHA-256）', c.pdf_sha256],
+  ]);
+  for (let i = 0; i < t.getNumRows(); i++) { t.getCell(i, 0).setWidth(130); t.getRow(i).editAsText().setFontSize(9); }
+  body.appendParagraph('※ 乙は、指紋が上記と一致する送付版 PDF（本書の締結の記録より前の部分と同じ内容）を確認のうえ同意しました。日時は日本時間です。').editAsText().setFontSize(8);
+  doc.saveAndClose();
+  const signedBlob = DriveApp.getFileById(c.doc_id).getAs('application/pdf')
+    .setName(Utilities.formatDate(now, 'Asia/Tokyo', 'yyyyMMdd') + '_業務委託契約書_' + c.partner_name + '_' + c.id + '_締結済み.pdf');
+  const signed = DriveApp.getFolderById(cfg.folder).createFile(signedBlob);
+  const sha = _contractSha256_(signed.getBlob());
+  _contractLock_(() => {
+    const row = _contractRows_().find(r => r.id === p.id);
+    Object.assign(row, { status: 'signed', approved_at: now, approved_by: by, signed_pdf_id: signed.getId(), signed_sha256: sha });
+    _contractSave_(row);
+    _contractEvent_(c.id, '承認（締結）', by, '締結済み PDF の指紋 ' + sha);
+  });
+  let mailed = true;
+  try {
+    GmailApp.sendEmail(c.email, '【セルフカフェ】業務委託契約書の締結が完了しました（控え）',
+      c.partner_name + ' 様\n\nセルフカフェ本部です。\n業務委託契約書の締結が完了しました。締結済みの契約書（控え）を添付します。大切に保管してください。\n\n契約番号: ' + c.id + '\n\nセルフカフェ株式会社',
+      { name: CONTRACT_FROM_NAME, attachments: [signed.getBlob()], bcc: Session.getEffectiveUser().getEmail() });
+  } catch (e) { mailed = false; console.error('締結の控えメールに失敗: ' + e.message); }
+  _contractEvent_(c.id, mailed ? '控えをメールで送付' : '控えのメール送付に失敗', by, contractMaskEmail_(c.email));
+  return { ok: true, mailed: mailed, signed_pdf_url: 'https://drive.google.com/file/d/' + signed.getId() + '/view' };
+}
+
+// その契約書の記録（いつ・だれが・何をしたか）を古い順に返す
+function contractEvents_(p) {
+  const v = _contractSheet_(SHEET_CONTRACT_EVENTS, CONTRACT_EVENT_COLS).getDataRange().getValues().slice(1);
+  return { ok: true, events: v.filter(r => String(r[1]) === String(p.id)).map(r => ({ at: _contractTime_(r[0]), event: r[2], actor: r[3], detail: r[4] })) };
+}
+
+function contractCancel_(p) {
+  return _contractLock_(() => {
+    const c = _contractRows_().find(r => r.id === p.id);
+    if (!c) return { error: '契約書が見つかりません' };
+    if (c.status === 'signed') return { error: '締結済みの契約書は取り消せません' };
+    c.status = 'canceled'; c.canceled_at = new Date(); _contractSave_(c);
+    _contractEvent_(c.id, '取り消し', String(p.by || ''), String(p.reason || ''));
+    return { ok: true };
+  });
+}
+
+// ---- 相手（リンクの合言葉で確かめる。ポータルのログインは要らない） ----
+function _contractByToken_(k) {
+  if (!/^[0-9a-f]{64}$/.test(String(k || ''))) return null;
+  return _contractRows_().find(r => String(r.token) === String(k)) || null;
+}
+
+// リンクを開いたとき: 契約書の名前・状態・本文（HTML）を返す
+function contractOpen_(p) {
+  const c = _contractByToken_(p.k);
+  if (!c || c.status === 'creating') return { error: 'リンクが正しくありません。本部に確認してください' };
+  if (c.status === 'canceled') return { error: 'この契約書は取り消されています。本部に確認してください' };
+  // 本文の HTML は覚えておく（写しは固定なので変わらない。締結すると「締結の記録」が足されるので、締結の前後で別に持つ）
+  const hk = 'ctr_html_' + c.id + (c.status === 'signed' ? '_s' : '');
+  let html = _contractCacheGet_(hk);
+  if (!html) {
+    const res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + c.doc_id + '/export?mimeType=text/html',
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) return { error: '契約書を読み込めませんでした。少し待ってからもう一度開いてください' };
+    html = res.getContentText('UTF-8');
+    _contractCachePut_(hk, html);
+  }
+  if (!c.opened_at) { try { _contractLock_(() => { const row = _contractRows_().find(r => r.id === c.id); if (!row.opened_at) { row.opened_at = new Date(); _contractSave_(row); _contractEvent_(c.id, '相手がリンクを開いた', '', String(p.ua || '').slice(0, 200)); } }); } catch (e) {} }
+  return { ok: true, id: c.id, status: c.status, title: c.title, partner_name: c.partner_name, email_masked: contractMaskEmail_(c.email),
+    agreed_at: _contractTime_(c.agreed_at), approved_at: _contractTime_(c.approved_at), html: html };
+}
+
+// 確認コード（6桁）を登録メールへ送る。1分に1回まで
+function contractSendCode_(p) {
+  const c = _contractByToken_(p.k);
+  if (!c || c.status !== 'sent') return { error: c ? 'この契約書はすでに同意済みです' : 'リンクが正しくありません' };
+  const cache = CacheService.getScriptCache();
+  if (cache.get('ctr_wait_' + c.id)) return { error: '確認コードは送信済みです。届かないときは1分ほど待ってから、もう一度押してください' };
+  const code = ('00000' + Math.floor(Math.random() * 1000000)).slice(-6);
+  cache.put('ctr_code_' + c.id, code, CONTRACT_CODE_SEC);
+  cache.put('ctr_try_' + c.id, '0', CONTRACT_CODE_SEC);
+  cache.put('ctr_wait_' + c.id, '1', 60);
+  GmailApp.sendEmail(c.email, '【セルフカフェ】契約書の確認コード: ' + code,
+    c.partner_name + ' 様\n\n業務委託契約書の同意に使う確認コードです。\n\n　　' + code + '\n\n10分以内に、契約書の画面に入力してください。\nお心当たりがない場合は、このメールを破棄してください。\n\nセルフカフェ株式会社',
+    { name: CONTRACT_FROM_NAME });
+  _contractEvent_(c.id, '確認コードを送付', '', contractMaskEmail_(c.email));
+  return { ok: true, email_masked: contractMaskEmail_(c.email) };
+}
+
+// 同意: チェック2つ・氏名・確認コードを確かめ、送付版 PDF の指紋が変わっていないことを確かめて記録する
+function contractAgree_(p) {
+  const c0 = _contractByToken_(p.k);
+  const cache = CacheService.getScriptCache();
+  const tries = c0 ? Number(cache.get('ctr_try_' + c0.id) || 0) : 0;
+  const expected = c0 && tries < CONTRACT_CODE_TRIES ? cache.get('ctr_code_' + c0.id) : null;
+  const err = contractValidateAgree_(c0, p, expected);
+  if (err) {
+    if (c0 && /確認コードが違います/.test(err)) cache.put('ctr_try_' + c0.id, String(tries + 1), CONTRACT_CODE_SEC);
+    return { error: err };
+  }
+  if (_contractSha256_(DriveApp.getFileById(c0.pdf_id).getBlob()) !== c0.pdf_sha256) return { error: '契約書の内容に変更がありました。本部に確認してください' };
+  const out = _contractLock_(() => {
+    const c = _contractRows_().find(r => r.id === c0.id);
+    if (c.status !== 'sent') return { error: 'この契約書はすでに同意済みです' };
+    Object.assign(c, { status: 'agreed', agreed_at: new Date(), agreed_name: String(p.name).trim(), agreed_ua: String(p.ua || '').slice(0, 300) });
+    _contractSave_(c);
+    _contractEvent_(c.id, '相手が同意', c.agreed_name, '確認コード一致・指紋 ' + c.pdf_sha256);
+    return { ok: true, agreed_at: _contractTime_(c.agreed_at) };
+  });
+  if (out.ok) {
+    cache.remove('ctr_code_' + c0.id);
+    try { sendLineWorksNotification('【契約書】' + c0.partner_name + ' さんが「' + c0.title + '」（' + c0.id + '）に同意しました。管理者ポータルの「業務管理」→「業務委託契約書」で承認してください。'); }
+    catch (e) { console.error('契約書の通知に失敗: ' + e.message); }
+  }
+  return out;
+}
+
+// 相手が PDF を保存する用（同意前は送付版、締結後は締結済み）。base64 で返す
+function contractPdf_(p) {
+  const c = _contractByToken_(p.k);
+  if (!c || c.status === 'canceled' || c.status === 'creating') return { error: 'リンクが正しくありません' };
+  const f = DriveApp.getFileById(c.status === 'signed' ? c.signed_pdf_id : c.pdf_id);
+  return { ok: true, name: f.getName(), base64: Utilities.base64Encode(f.getBlob().getBytes()) };
+}
+
+// doPost の入口から最初に呼ぶ。契約の action なら処理して結果を返し、それ以外は null
+function _contractRoutePost_(b) {
+  if (!b) return null;
+  const isAdmin = CONTRACT_ADMIN_ACTIONS.indexOf(b.action) >= 0, isPublic = CONTRACT_PUBLIC_ACTIONS.indexOf(b.action) >= 0;
+  if (!isAdmin && !isPublic) return null;
+  try {
+    if (isAdmin) {
+      // 管理者の通行証かスクリプトの鍵が要る（AUTH_ENFORCE に関係なく必ず断る。契約は記録だけの期間を作らない）
+      const chk = _authCheck_(b.action, b);
+      if (!chk.ok) return { error: 'ログインし直してください（' + chk.reason + '）', authError: true, authCode: chk.auth ? 'forbidden' : 'token' };
+      if      (b.action === 'contractSetup')    return contractSetup_(b);
+      else if (b.action === 'contractList')     return contractList_(b);
+      else if (b.action === 'contractEvents')   return contractEvents_(b);
+      else if (b.action === 'contractAddStaff') return contractAddStaff_(b);
+      // 一覧が変わる操作は、結果と一緒に新しい一覧を返す（画面がもう1回読みに来なくて済む）
+      const r = b.action === 'contractCreate' ? contractCreate_(b)
+        : b.action === 'contractSendLink' ? contractSendLink_(b)
+        : b.action === 'contractApprove' ? contractApprove_(b)
+        : contractCancel_(b);
+      if (r && r.ok) { try { r.contracts = contractList_({ lite: true }).contracts; } catch (e) {} }
+      return r;
+    }
+    if      (b.action === 'contractOpen')     return contractOpen_(b);
+    else if (b.action === 'contractSendCode') return contractSendCode_(b);
+    else if (b.action === 'contractAgree')    return contractAgree_(b);
+    else                                      return contractPdf_(b);
+  } catch (err) {
+    console.error('contract ' + b.action + ': ' + err.message);
+    try { sendStockBotNotification_('【システムエラー】契約書 action=' + b.action + '\n' + err.message); } catch (e2) {}
+    return { error: err.message };
+  }
 }
