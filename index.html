@@ -8161,6 +8161,16 @@ function _chooseDialog_(message, buttons) {
 }
 // 「まだ届いていないけど追加で頼む」を選んだ行と商品(selectProd の同じ商品の確認を1回だけ通す)
 let _allowDupProd = null;
+// 同じ品の行が残っていても、追加の依頼としてこの行で選ぶ。本部が二重の依頼と取り違えないよう、備考に一言入れる(店が書いた備考は消さない)
+function _selectAsExtra_(rowId, name, label, tag) {
+  _allowDupProd = { rowId, name };
+  selectProd(rowId, name, label);
+  const nr = storeRows.find(r => r.id === rowId);
+  if (nr && nr.product === name && String(nr.note || '').indexOf(tag) < 0) {
+    updStore(rowId, 'note', nr.note ? nr.note + '\n' + tag : tag);
+    renderStore();
+  }
+}
 async function prodInUseTap(rowId, name, label) {
   // 同じ商品の行が複数あるときは、否認・選択中・依頼中を先に案内する(発注済みの行だけなら追加で頼める)
   const prio = { denied: 0, draft: 1, pending: 2, ordered: 3 };
@@ -8181,14 +8191,7 @@ async function prodInUseTap(rowId, name, label) {
       if (storeRows.some(r => r.id === row.id)) return;   // 納品済みにできなかった
       selectProd(rowId, name, label);
     } else if (choice === 'more') {
-      _allowDupProd = { rowId, name };
-      selectProd(rowId, name, label);
-      // 本部が二重の依頼と取り違えないよう、備考に一言入れる(店が書いた備考は消さない)
-      const nr = storeRows.find(r => r.id === rowId);
-      if (nr && nr.product === name) {
-        const tag = `（${row.orderDate} 発注分が未着のため追加）`;
-        if (String(nr.note || '').indexOf(tag) < 0) { updStore(rowId, 'note', nr.note ? nr.note + '\n' + tag : tag); renderStore(); }
-      }
+      _selectAsExtra_(rowId, name, label, `（${row.orderDate} 発注分が未着のため追加）`);
     }
     return;
   }
@@ -8211,7 +8214,18 @@ async function prodInUseTap(rowId, name, label) {
     return;
   }
   if (st.key === 'pending') {
-    alert(`「${label || name}」はすでに依頼していて、本部で確認中です。\n数を変えたいときは「依頼済み履歴」でその依頼を「取り下げ」てから、もう一度依頼してください。`);
+    // 依頼中(本部が確認中)でも、分かったうえで追加で頼めるようにする(2026-12-02。以前は取り下げてからでないと選べず、
+    // 急ぎの追加ができなかった)。数を変えたいだけなら、今までどおり取り下げて頼み直す
+    const when = row.requestDate ? ` ${row.requestDate} に` : '';
+    const qty = row.qty !== '' && row.qty != null ? `（${row.qty}${row.unitMode === 'case' ? 'ケース' : ''}）` : '';
+    const choice = await _chooseDialog_(`「${label || name}」は${when}依頼した分${qty}が、まだ本部で確認中です。\n\n`
+      + 'その依頼はそのままで、さらに追加で頼むときは「追加で頼む」を押してください。\n'
+      + '数を変えたいだけのときは「やめる」を押し、「依頼済み履歴」でその依頼を「取り下げ」てから、もう一度依頼してください。', [
+      { key: 'more',   label: '依頼中なのを分かったうえで、追加で頼む', warn: true },
+      { key: 'cancel', label: 'やめる' },
+    ]);
+    if (choice === 'more') _selectAsExtra_(rowId, name, label, `（${row.requestDate || ''} の依頼とは別に追加）`.replace('（ の', '（前の'));
+    return;
   } else {
     alert(`「${label || name}」はこの依頼の別の行で選んでいます。数量はその行で変えてください。`);
   }
