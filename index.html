@@ -8133,18 +8133,63 @@ function prodInUseState(row) {
   return { key: 'pending', tag: '依頼中', color: '#94a3b8' };
 }
 // 選べない商品をタップしたときに、選べない理由と直し方を出す。発注済みで届いている品はここで納品済みにして、そのまま選べるようにする
+// 3つ以上の選択肢を出す小さな確認画面(confirm は OK/キャンセルの2つしか出せないため)。押したボタンの key を返す。外側を押すと null
+function _chooseDialog_(message, buttons) {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:white;border-radius:12px;max-width:420px;width:100%;padding:18px 16px;box-shadow:0 10px 30px rgba(0,0,0,.25);font-family:inherit';
+    const msg = document.createElement('div');
+    msg.style.cssText = 'white-space:pre-wrap;font-size:14px;line-height:1.6;color:#1e293b;margin-bottom:14px';
+    msg.textContent = message;
+    box.appendChild(msg);
+    const done = key => { wrap.remove(); resolve(key); };
+    buttons.forEach(bt => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.textContent = bt.label;
+      el.style.cssText = 'display:block;width:100%;margin-top:8px;padding:11px;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;font-family:inherit;'
+        + (bt.primary ? 'background:#22703d;color:white;border:1px solid #22703d' : bt.warn ? 'background:#d97706;color:white;border:1px solid #d97706' : 'background:white;color:#334155;border:1px solid #cbd5e1');
+      el.onclick = () => done(bt.key);
+      box.appendChild(el);
+    });
+    wrap.onclick = e => { if (e.target === wrap) done(null); };
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+  });
+}
+// 「まだ届いていないけど追加で頼む」を選んだ行と商品(selectProd の同じ商品の確認を1回だけ通す)
+let _allowDupProd = null;
 async function prodInUseTap(rowId, name, label) {
-  const row = storeRows.find(r => r.id !== rowId && r.product === name);
+  // 同じ商品の行が複数あるときは、否認・選択中・依頼中を先に案内する(発注済みの行だけなら追加で頼める)
+  const prio = { denied: 0, draft: 1, pending: 2, ordered: 3 };
+  const row = storeRows.filter(r => r.id !== rowId && r.product === name)
+    .sort((a, b) => prio[prodInUseState(a).key] - prio[prodInUseState(b).key])[0];
   if (!row) { selectProd(rowId, name, label); return; }
   const st = prodInUseState(row);
   if (st.key === 'ordered') {
-    const ok = confirm(`「${label || name}」は ${row.orderDate} に発注した分が、まだ「納品済み」になっていません。\n\n`
-      + '届いていれば「OK」を押してください。納品済みにして、この商品を選べるようにします。\n'
-      + 'まだ届いていなければ「キャンセル」を押してください(届くまで同じ商品は依頼できません。急ぐときは本部に連絡してください)。');
-    if (!ok) return;
-    await _markDeliveredCore(row.id);
-    if (storeRows.some(r => r.id === row.id)) return;   // 納品済みにできなかった
-    selectProd(rowId, name, label);
+    // 前の発注がまだ届いていなくても、追加で頼めるようにする(2026-12-02 巣鴨: 11/29 に頼んだ水が届かず、
+    // 現場から水を追加で依頼できなかった。以前は「届くまで同じ商品は依頼できません。本部に連絡」だけだった)
+    const choice = await _chooseDialog_(`「${label || name}」は ${row.orderDate} に発注した分が、まだ「納品済み」になっていません。`, [
+      { key: 'arrived', label: '届いている（納品済みにして選ぶ）', primary: true },
+      { key: 'more',    label: 'まだ届いていないけど、追加で頼む', warn: true },
+      { key: 'cancel',  label: 'やめる' },
+    ]);
+    if (choice === 'arrived') {
+      await _markDeliveredCore(row.id);
+      if (storeRows.some(r => r.id === row.id)) return;   // 納品済みにできなかった
+      selectProd(rowId, name, label);
+    } else if (choice === 'more') {
+      _allowDupProd = { rowId, name };
+      selectProd(rowId, name, label);
+      // 本部が二重の依頼と取り違えないよう、備考に一言入れる(店が書いた備考は消さない)
+      const nr = storeRows.find(r => r.id === rowId);
+      if (nr && nr.product === name) {
+        const tag = `（${row.orderDate} 発注分が未着のため追加）`;
+        if (String(nr.note || '').indexOf(tag) < 0) { updStore(rowId, 'note', nr.note ? nr.note + '\n' + tag : tag); renderStore(); }
+      }
+    }
     return;
   }
   if (st.key === 'denied') {
@@ -8173,7 +8218,9 @@ async function prodInUseTap(rowId, name, label) {
 }
 
 function selectProd(rowId, name, label) {
-  const duplicate = name !== 'その他' && storeRows.find(r => r.id !== rowId && r.product === name);
+  const allowDup = !!_allowDupProd && _allowDupProd.rowId === rowId && _allowDupProd.name === name;
+  _allowDupProd = null;
+  const duplicate = !allowDup && name !== 'その他' && storeRows.find(r => r.id !== rowId && r.product === name);
   if (duplicate) { prodInUseTap(rowId, name, label); return; }
   const el = document.getElementById('pi-'+rowId);
   if (el) el.innerHTML = label ? esc(label) : '<span class="prod-placeholder">タップして選択</span>';
