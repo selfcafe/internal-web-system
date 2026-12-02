@@ -3007,7 +3007,7 @@ function renderInventoryConfirmScreen(wrap, allProducts, period, periodData) {
       const note = periodData.anomalyNote[p.name] || '';
       const noteRow = `<tr style="border-bottom:1px solid #f0f0f0;background:#fef2f2">
         <td colspan="7" style="padding:6px 8px 8px">
-          <div style="font-size:11.5px;color:#b91c1c;font-weight:700;margin-bottom:4px">⚠ ${esc(p.label)}：${esc(anomaly.message)}。わかれば理由を入力してください（空欄のままでも送信できます）</div>
+          <div style="font-size:11.5px;color:#b91c1c;font-weight:700;margin-bottom:4px">⚠ ${esc(p.label)}：${esc(anomaly.message)}。理由を書いて送信してください</div>
           ${anomaly.prevRow ? `<div style="font-size:11px;color:#7f1d1d;margin-bottom:6px">${_prevPeriodLabel(period.label).split('-')[1].replace(/^0/,'')}月実績参考：期首在庫${esc(anomaly.prevRow.open_stock ?? '―')}／当月納品${esc(anomaly.prevRow.delivery ?? '―')}／期末在庫${esc(anomaly.prevRow.end_stock ?? '―')}／消費量${esc(anomaly.prevRow.consumption ?? '―')}</div>` : ''}
           <input type="text" value="${esc(note)}" placeholder="例：棚卸忘れの繰越、大量注文で消費が多かった 等"
             style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:12px;font-family:inherit;background:white"
@@ -3131,7 +3131,7 @@ async function _submitInventoryInner() {
     .map(p => p.label || p.name);
   // 理由が空欄でも送れる(2026-12-02 塩川さん「日常的に起こりうるから、そのまま申請できるように」)。確認だけ出す
   if (unexplainedAnomalies.length) {
-    const ok = confirm(`${unexplainedAnomalies.join('／')} の消費量がいつもと違います（先月より多い、またはマイナス）。\n期末在庫の数え間違いがないか確かめてください。\n\nこのまま送信しますか？`);
+    const ok = confirm(`${unexplainedAnomalies.join('／')} の消費量がいつもと違います（先月より多い、またはマイナス）。\n理由を書いて送信してください。\n\n「キャンセル」で戻って理由を書く／「OK」で理由なしのまま送信`);
     if (!ok) return false;
   }
   // 月末在庫が空欄の品が残っていたら送らない(2026-10-18 塩川さん)。空欄は月初発注の計算から外れ、本当は0の品が
