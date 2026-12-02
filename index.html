@@ -2710,15 +2710,46 @@ function computeInventoryConfirmInfo(p, period, periodData) {
 // ②今月の消費量が先月の消費量より1以上増えている＝先月分の棚卸表（consumption列）と比較。
 //   前月の棚卸データが無い（初月・未送信）場合は比較できないためスキップする。
 function computeInventoryAnomaly(p, period, periodData) {
-  const { consumption } = computeInventoryConfirmInfo(p, period, periodData);
+  const { openStock, delivery, endStock, consumption } = computeInventoryConfirmInfo(p, period, periodData);
   if (consumption === '') return { flag: false };
   const prevRow = _getInventoryPrevRow(storeTab, period.label, p.name);
-  if (consumption < 0) return { flag: true, reason: 'negative', message: '期末在庫が期首在庫＋当月納品より多くなっています（入力ミスの可能性）', prevRow };
+  const nums = { openStock, delivery: Number(delivery) || 0, endStock, consumption, prevRow };
+  if (consumption < 0) return { flag: true, reason: 'negative', ...nums };
   const prevConsumption = getInventoryPrevConsumption(storeTab, period.label, p.name);
   if (prevConsumption !== null && consumption - prevConsumption >= 1) {
-    return { flag: true, reason: 'increase', message: `先月の消費量(${prevConsumption})より${consumption - prevConsumption}増えています`, prevRow };
+    return { flag: true, reason: 'increase', prevConsumption, ...nums };
   }
   return { flag: false };
+}
+
+// 確認画面の注意(2026-12-02 塩川さん「今の在庫がどういう状況なのか説明したうえで」)。数字で状況を見せ、考えられる原因と理由の例を出す
+function _inventoryAnomalyUnit(p) { return p.unit || '個'; }
+function _inventoryAnomalyShort(p, a) {
+  const u = _inventoryAnomalyUnit(p);
+  return a.reason === 'negative'
+    ? `在庫が${-a.consumption}${u}多い`
+    : `先月より${a.consumption - a.prevConsumption}${u}多く減っている`;
+}
+function _inventoryAnomalyHtml(p, a) {
+  const u = esc(_inventoryAnomalyUnit(p));
+  const b = n => `<b>${esc(n)}${u}</b>`;
+  const name = esc(p.label || p.name);
+  let title, calc, causes, example;
+  if (a.reason === 'negative') {
+    title = `${name}の在庫が合いません`;
+    calc = `月初の在庫 ${b(a.openStock)} ＋ 今月届いた分 ${b(a.delivery)} ＝ 多くても ${b(a.openStock + a.delivery)} のはずが、今の在庫は ${b(a.endStock)} です（<b>${esc(-a.consumption)}${u}多い</b>）。`;
+    causes = ['届いた発注の「納品済み」を押し忘れている', 'ほかの店から移してきた', '今の在庫を数え間違えている'];
+    example = '例：11/20に届いた分の納品済みを押し忘れた';
+  } else {
+    title = `${name}の減り方がいつもより多いです`;
+    calc = `月初の在庫 ${b(a.openStock)} ＋ 今月届いた分 ${b(a.delivery)} − 今の在庫 ${b(a.endStock)} ＝ 今月使った数 ${b(a.consumption)}<br>先月使った数は ${b(a.prevConsumption)} なので、<b>${esc(a.consumption - a.prevConsumption)}${u}多く</b>減っています。`;
+    causes = ['お客様が多く、よく売れた', '処分した分を「処分数量」に入れていない', '今の在庫を数え間違えている'];
+    example = '例：イベントで来店が多かった、期限切れで3つ処分した';
+  }
+  return `<div style="font-size:12.5px;color:#b91c1c;font-weight:700;margin-bottom:4px">⚠ ${title}</div>
+          <div style="font-size:12px;color:#7f1d1d;line-height:1.7;margin-bottom:4px">${calc}</div>
+          <div style="font-size:11.5px;color:#7f1d1d;line-height:1.6;margin-bottom:4px">考えられること<br>${causes.map(c => '・' + esc(c)).join('<br>')}</div>
+          <div style="font-size:12px;color:#b91c1c;font-weight:700;margin-bottom:6px">理由を書いて送信してください。<span style="font-weight:400;color:#7f1d1d">（${esc(example)}）</span></div>`;
 }
 
 let inventoryStep = 'input'; // 'input'（数字入力） | 'confirm'（確認・棚卸完了）
@@ -3007,7 +3038,7 @@ function renderInventoryConfirmScreen(wrap, allProducts, period, periodData) {
       const note = periodData.anomalyNote[p.name] || '';
       const noteRow = `<tr style="border-bottom:1px solid #f0f0f0;background:#fef2f2">
         <td colspan="7" style="padding:6px 8px 8px">
-          <div style="font-size:11.5px;color:#b91c1c;font-weight:700;margin-bottom:4px">⚠ ${esc(p.label)}：${esc(anomaly.message)}。理由を書いて送信してください</div>
+          ${_inventoryAnomalyHtml(p, anomaly)}
           ${anomaly.prevRow ? `<div style="font-size:11px;color:#7f1d1d;margin-bottom:6px">${_prevPeriodLabel(period.label).split('-')[1].replace(/^0/,'')}月実績参考：期首在庫${esc(anomaly.prevRow.open_stock ?? '―')}／当月納品${esc(anomaly.prevRow.delivery ?? '―')}／期末在庫${esc(anomaly.prevRow.end_stock ?? '―')}／消費量${esc(anomaly.prevRow.consumption ?? '―')}</div>` : ''}
           <input type="text" value="${esc(note)}" placeholder="例：棚卸忘れの繰越、大量注文で消費が多かった 等"
             style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #fca5a5;border-radius:6px;font-size:12px;font-family:inherit;background:white"
@@ -3127,11 +3158,13 @@ async function _submitInventoryInner() {
     if (!ok) return false;
   }
   const unexplainedAnomalies = allProducts
-    .filter(p => computeInventoryAnomaly(p, period, periodData).flag && !(periodData.anomalyNote[p.name] || '').trim())
-    .map(p => p.label || p.name);
+    .filter(p => !(periodData.anomalyNote[p.name] || '').trim())
+    .map(p => ({ p, a: computeInventoryAnomaly(p, period, periodData) }))
+    .filter(x => x.a.flag)
+    .map(x => `・${x.p.label || x.p.name}：${_inventoryAnomalyShort(x.p, x.a)}`);
   // 理由が空欄でも送れる(2026-12-02 塩川さん「日常的に起こりうるから、そのまま申請できるように」)。確認だけ出す
   if (unexplainedAnomalies.length) {
-    const ok = confirm(`${unexplainedAnomalies.join('／')} の消費量がいつもと違います（先月より多い、またはマイナス）。\n理由を書いて送信してください。\n\n「キャンセル」で戻って理由を書く／「OK」で理由なしのまま送信`);
+    const ok = confirm(`理由が書かれていない品があります。\n${unexplainedAnomalies.join('\n')}\n\n「キャンセル」で戻って理由を書く／「OK」で理由なしのまま送信`);
     if (!ok) return false;
   }
   // 月末在庫が空欄の品が残っていたら送らない(2026-10-18 塩川さん)。空欄は月初発注の計算から外れ、本当は0の品が
