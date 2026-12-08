@@ -17,13 +17,19 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: price-photo-${{ github.event.client_payload.id || inputs.photo_id }}
   cancel-in-progress: false
 
 jobs:
   read:
-    runs-on: ubuntu-latest
+    # 2026-12-08 本部PC(self-hosted、Windows)に移した。GitHubの無料枠を使わないため(クラウドが要るものだけクラウド、の方針)。
+    # 本部PCが止まっている間は待ちになる。クラウドに戻すなら変数 IWS_RUNNER=ubuntu-latest
+    runs-on: ${{ vars.IWS_RUNNER || 'self-hosted' }}
     timeout-minutes: 15
     env:
       PHOTO_ID: ${{ github.event.client_payload.id || inputs.photo_id }}
@@ -36,12 +42,11 @@ jobs:
         run: |
           case "$PHOTO_ID" in ''|*[!0-9a-fA-F-]*) echo "::error::写真のIDの形が違います"; exit 1;; esac
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
+      # 本部PCには Python が入っている(setup-python は本部PCのPowerShellの設定で止まるので使わない)
       - name: Install
-        run: pip install --quiet anthropic
+        run: python -m pip install --quiet anthropic
 
       - name: Read prices
+        env:
+          PYTHONUTF8: "1"
         run: python scripts/read_price_photo.py "$PHOTO_ID"

@@ -15,9 +15,16 @@ on:
       report_no:
         description: "バグ報告のNo."
         required: true
+      dry_run:
+        description: "true=調査だけして、返信・ステータス変更・ブランチ作成・塩川さんへの送信をしない(動作確認用)"
+        default: "false"
 
 permissions:
   contents: write
+
+defaults:
+  run:
+    shell: bash
 
 concurrency:
   group: bug-triage-${{ github.event.client_payload.no || inputs.report_no }}
@@ -25,12 +32,16 @@ concurrency:
 
 jobs:
   triage:
-    runs-on: ubuntu-latest
+    # 2026-12-08 本部PC(self-hosted、Windows)に移した。GitHubの無料枠を使わないため(クラウドが要るものだけクラウド、の方針)。
+    # 本部PCが止まっている間は待ちになる。クラウドに戻すなら変数 IWS_RUNNER=ubuntu-latest
+    runs-on: ${{ vars.IWS_RUNNER || 'self-hosted' }}
     timeout-minutes: 30
     env:
       NO: ${{ github.event.client_payload.no || inputs.report_no }}
       PORTAL_SCRIPT_KEY: ${{ secrets.PORTAL_SCRIPT_KEY }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      DRY: ${{ inputs.dry_run == 'true' }}
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -38,12 +49,25 @@ jobs:
         run: |
           case "$NO" in ''|*[!0-9]*) echo "::error::報告No.が数字ではありません"; exit 1;; esac
 
+      # 本部PC(Windows)では python3 が無い(またはストアの案内が出る)ので、python を呼ぶ python3 を用意する。
+      # Claude が使う Bash(Git Bash)からも同じ名前で呼べるようにする
+      - name: python3 shim
+        run: |
+          if ! python3 -c "import sys" >/dev/null 2>&1; then
+            d="$RUNNER_TEMP/py3shim"; mkdir -p "$d"
+            echo '#!/usr/bin/env bash' > "$d/python3"
+            echo 'exec python "$@"' >> "$d/python3"
+            chmod +x "$d/python3"
+            echo "$d" >> "$GITHUB_PATH"
+          fi
+
       # LINE WORKS からの報告は文字と画像が別々に届き、3分以内なら同じ報告にまとめられる。画像が付くのを少し待つ
       - name: Wait for attachments
         if: github.event_name == 'repository_dispatch'
         run: sleep 60
 
       - name: Acknowledge (受け付けました・対応中)
+        if: env.DRY != 'true'
         run: |
           status=$(python3 scripts/portal_read.py get getBugReports | python3 -c "import json,sys; no=sys.argv[1]; print(next((r.get('status','') for r in json.load(sys.stdin) if str(r.get('no'))==no), ''))" "$NO")
           if [ "$status" = "未対応" ]; then
@@ -79,6 +103,7 @@ jobs:
 
       - name: Put code fixes on a branch
         id: branch
+        if: env.DRY != 'true'
         run: |
           if [ -n "$(git status --porcelain -- . ':!triage-report.md')" ]; then
             b="bugfix/report-$NO"
@@ -93,7 +118,7 @@ jobs:
           fi
 
       - name: Send result to 塩川
-        if: always()
+        if: always() && env.DRY != 'true'
         env:
           BRANCH_URL: ${{ steps.branch.outputs.url }}
         run: |
