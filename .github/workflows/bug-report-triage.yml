@@ -87,10 +87,23 @@ jobs:
             echo 'PROMPT_EOF'
           } >> "$GITHUB_OUTPUT"
 
+      # claude-code-action の Bun の自動インストールは、Windows ではシンボリックリンクを作れず失敗する(EPERM)。
+      # 本部PCでは入っている bun.exe を探して渡し、自動インストールを飛ばす(無ければ入れる)。クラウド(Linux)では空のまま=従来どおり
+      - name: Find bun
+        id: bun
+        if: runner.os == 'Windows'
+        run: |
+          b="$USERPROFILE/.bun/bin/bun.exe"
+          if [ ! -x "$b" ]; then powershell -NoProfile -Command "irm bun.sh/install.ps1 | iex" >/dev/null; fi
+          [ -x "$b" ] || { echo "::error::bun.exe が見つかりません"; exit 1; }
+          echo "path=$(cygpath -w "$b")" >> "$GITHUB_OUTPUT"
+
       - name: Investigate with Claude
+        id: claude
         uses: anthropics/claude-code-action@v1
         continue-on-error: true
         with:
+          path_to_bun_executable: ${{ steps.bun.outputs.path }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # 渡さないと Claude の GitHub アプリ用の OIDC トークンを取りに行って失敗する(id-token 権限が無いため)。
           # Claude は git の push もしない(ブランチは後の手順で作る)ので、ワークフロー標準のトークンで足りる
@@ -100,6 +113,13 @@ jobs:
             --model claude-opus-5-5
             --max-turns 80
             --allowedTools "Read,Grep,Glob,Edit,Write,Bash(python3 scripts/portal_read.py:*)"
+
+      # 動作確認用: 調査結果ができたかだけ見る(中身はログに出さない。ログは公開のため)
+      - name: Dry run check
+        if: env.DRY == 'true'
+        run: |
+          echo "Claude の手順: ${{ steps.claude.outcome }}"
+          if [ -s triage-report.md ]; then echo "triage-report.md: $(wc -c < triage-report.md) バイト"; else echo "::error::triage-report.md ができていません"; exit 1; fi
 
       - name: Put code fixes on a branch
         id: branch
