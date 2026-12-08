@@ -32,9 +32,10 @@ concurrency:
 
 jobs:
   triage:
-    # 2026-12-08 本部PC(self-hosted、Windows)に移した。GitHubの無料枠を使わないため(クラウドが要るものだけクラウド、の方針)。
-    # 本部PCが止まっている間は待ちになる。クラウドに戻すなら変数 IWS_RUNNER=ubuntu-latest
-    runs-on: ${{ vars.IWS_RUNNER || 'self-hosted' }}
+    # クラウドのまま(2026-12-08 本部PC(Windows)へ移そうとしたが、claude-code-action が Claude Code を入れる手順が
+    # 「Windows is not supported」で止まるため戻した。Bun も Windows では symlink の権限で入らない)。
+    # Windows 用の手当て(python3 shim・Find bun)は残してあるが、クラウドでは何もしない
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       NO: ${{ github.event.client_payload.no || inputs.report_no }}
