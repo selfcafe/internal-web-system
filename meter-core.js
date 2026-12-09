@@ -10,7 +10,7 @@
      getMeterReportInfo(その店の通行証だけ)で読んで、売上報告の下に「タップで表示」で出す。
    - 記録はGASの meter_readings(getMeterReadings / saveMeterReading。同じ日は置き換え)。
    使い方: MeterCore.init({ get, post, names, configAll, onConfigSaved }) のあと
-     MeterCore.mountSheet(要素, 店舗ID)  … 入力画面＋月の表(店舗・管理者で共通)
+     MeterCore.mountSheet(要素, 店舗ID)  … 入力画面＋月の表(店舗)。{readOnly:true} で月の表だけ(管理者)
      MeterCore.mountAdmin(要素)           … 管理者の「店ごとの集計表」「使う店の設定」
    get(action, params) / post(action, body) は通行証付きでGASを呼ぶ関数(ポータルの gasGet/gasPost)。
    names() は {店舗ID: 店名}、configAll() は今の meter_config、onConfigSaved(新しい meter_config) で呼び出し元が手元の設定を更新する。 */
@@ -169,9 +169,12 @@
       if (!Array.isArray(res)) throw new Error((res && res.error) || '記録を読み込めませんでした');
       this.s.storeId = sid; this.s.readings = res;
     },
-    async mountSheet(wrap, sid) {
+    // opts.readOnly: 管理者の「店ごとの集計表」用(2026-12-09)。本部ではマシンの数字が分からないので、
+    // 入力欄・保存ボタン・店舗向けの案内は出さず、記録(月の表)とCSVだけを見せる。記録はここからは変えない
+    async mountSheet(wrap, sid, opts) {
       wrap.classList.add('mc-root');
       this.s.wrap = wrap;
+      this.s.readOnly = !!(opts && opts.readOnly);
       if (this.s.storeId !== sid) Object.assign(this.s, { storeId: null, readings: null, date: today(), month: today().slice(0, 7), draft: {} });
       const cfg = this.configOf(sid);
       if (!cfg) { wrap.innerHTML = '<div class="mc-card">この店舗は集計表の対象ではありません。必要なときは本部にご連絡ください。</div>'; return; }
@@ -196,6 +199,21 @@
             <td class="mc-num" data-cups="${key}"></td><td class="mc-num" data-yen="${key}" style="color:#475569"></td></tr>`;
         }).join('')}</tbody></table></div>`).join('');
       const thisMonth = monthOf(0), lastMonth = monthOf(1);
+      const monthCard = `<div class="mc-card">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+            <b style="color:var(--mc-green)">月の集計表</b>
+            <select onchange="MeterCore.s.month=this.value;MeterCore.refresh()">
+              <option value="${thisMonth}" ${this.s.month === thisMonth ? 'selected' : ''}>今月（${Number(thisMonth.slice(5))}月）</option>
+              <option value="${lastMonth}" ${this.s.month === lastMonth ? 'selected' : ''}>先月（${Number(lastMonth.slice(5))}月）</option>
+            </select>
+            <button class="mc-btn sub small" onclick="MeterCore.downloadMonthCsv()" style="margin-left:auto">⬇ CSVで保存</button>
+          </div>
+          ${this.monthTableHtml(cfg, readings, this.s.month)}
+        </div>`;
+      if (this.s.readOnly) {
+        wrap.innerHTML = `<div style="font-size:12px;color:#64748b;margin-bottom:10px">各店がチェックシートで入力した記録です。ここでは見るだけで、記録は変更できません。</div>${monthCard}`;
+        return;
+      }
       wrap.innerHTML = `
         <div class="mc-note">ドリンクマシンに出ている<b>金種（売価）ごとの累計の数字</b>を、そのまま入れてください。前回の数字との差が「杯数」、杯数×売価が「金額」として自動で出ます。毎日だいたい同じ時刻に読んでください。</div>
         ${cfg.salesReport ? `<div class="mc-login mc-card" style="display:none;border-left:4px solid var(--mc-green)">
@@ -226,17 +244,7 @@
           <button class="mc-btn mc-save" onclick="MeterCore.save()">保存する</button>
           <div class="mc-msg mc-save-msg" style="width:100%"></div>
         </div>
-        <div class="mc-card">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-            <b style="color:var(--mc-green)">月の集計表</b>
-            <select onchange="MeterCore.s.month=this.value;MeterCore.refresh()">
-              <option value="${thisMonth}" ${this.s.month === thisMonth ? 'selected' : ''}>今月（${Number(thisMonth.slice(5))}月）</option>
-              <option value="${lastMonth}" ${this.s.month === lastMonth ? 'selected' : ''}>先月（${Number(lastMonth.slice(5))}月）</option>
-            </select>
-            <button class="mc-btn sub small" onclick="MeterCore.downloadMonthCsv()" style="margin-left:auto">⬇ CSVで保存</button>
-          </div>
-          ${this.monthTableHtml(cfg, readings, this.s.month)}
-        </div>`;
+        ${monthCard}`;
       this.recalc();
       if (cfg.salesReport) this.loadReportInfo(wrap, sid);
     },
@@ -255,7 +263,7 @@
         box.style.display = '';
       } catch (e) { console.warn('getMeterReportInfo', e); }
     },
-    refresh() { if (this.s.wrap && this.s.storeId) this.mountSheet(this.s.wrap, this.s.storeId); },
+    refresh() { if (this.s.wrap && this.s.storeId) this.mountSheet(this.s.wrap, this.s.storeId, { readOnly: this.s.readOnly }); },
     draftInput(inp) { (this.s.draft[this.s.date] = this.s.draft[this.s.date] || {})[inp.dataset.key] = inp.value; this.recalc(); },
     recalc() {
       const w = this.s.wrap; if (!w) return;
@@ -327,7 +335,7 @@
           <select onchange="MeterCore.s.adminStore=this.value;MeterCore.mountAdmin(MeterCore.s.adminWrap)">${linked.map(s => `<option value="${esc(s)}" ${s === sid ? 'selected' : ''}>${esc(names[s] || s)}</option>`).join('')}</select>
           <button class="mc-btn sub small" onclick="MeterCore.s.readings=null;MeterCore.mountAdmin(MeterCore.s.adminWrap)">再読み込み</button>
         </div><div class="mc-sheet"></div>`;
-      return this.mountSheet(wrap.querySelector('.mc-sheet'), sid);
+      return this.mountSheet(wrap.querySelector('.mc-sheet'), sid, { readOnly: true });
     },
     renderConfig(wrap) {
       const names = this.o.names(), q = (this.s.filter || '').trim();
