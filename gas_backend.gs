@@ -8475,10 +8475,13 @@ function _logOrderLines_(storeId, lines) {
   const sheet = getSheet(SHEET_ORDER_LINES);
   ensureHeaders(sheet, ORDER_LINE_COLS);
   const values = lines.map(l => ORDER_LINE_COLS.map(c => c === 'store_id' ? storeId : (l[c] === undefined || l[c] === null ? '' : l[c])));
-  const ids = new Set(lines.map(l => String(l.id || '')).filter(Boolean));
-  if (ids.size && sheet.getLastRow() > 1) {
-    const col = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
-    for (let i = col.length - 1; i >= 0; i--) if (ids.has(String(col[i][0]))) sheet.deleteRow(i + 2);
+  // 同じ行 id でも品が違えば別の発注（店の行を使い回して別の品を頼むことがある）なので、id と品の組で同じものだけ消す
+  const keyOf = (id, product) => String(id || '') + '\u0001' + String(product || '');
+  const keys = new Set(lines.filter(l => l.id).map(l => keyOf(l.id, l.product)));
+  if (keys.size && sheet.getLastRow() > 1) {
+    const pc = ORDER_LINE_COLS.indexOf('product');
+    const vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, pc + 1).getValues();
+    for (let i = vals.length - 1; i >= 0; i--) if (keys.has(keyOf(vals[i][0], vals[i][pc]))) sheet.deleteRow(i + 2);
   }
   const start = sheet.getLastRow() + 1;
   sheet.getRange(start, ORDER_LINE_COLS.indexOf('order_date') + 1, values.length, 1).setNumberFormat('@');
