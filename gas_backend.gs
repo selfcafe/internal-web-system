@@ -7583,20 +7583,12 @@ function _orderableProducts_(storeId) {
   // 全店でアイス(販売品のレディーボーデン各種)の扱いをやめた(2026-10-28)。index.html の isOrderStoppedProduct と同じ条件
   // 2026-11-26: ロースト(アペックスの Wロースト)も全店で取り扱い終了
   return (Array.isArray(all) ? all : []).filter(p => p && p.name && p.name !== 'その他' && excluded.indexOf(p.name) < 0
-    && !_isOrderStoppedProduct_(p, storeId));
+    && !_isOrderStoppedProduct_(p));
 }
 // 発注の候補から外す商品（index.html の isOrderStoppedProduct と同じ条件）。棚卸・チェックシートには残す
-function _isOrderStoppedProduct_(p, storeId) {
-  if (!p) return false;
-  if ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト')) return true;
-  // 2026-12-12: CS3だけの店はアペックスの9オンス蓋を頼まない(CS3用の蓋がある)
-  if (storeId && p.name === CS3_STOP_APEX_LID) {
-    const m = (_settingJson_('store_machines', {}) || {})[storeId] || [];
-    if (m.indexOf('cs3') >= 0 && m.indexOf('100rs') < 0) return true;
-  }
-  return false;
+function _isOrderStoppedProduct_(p) {
+  return !!p && ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト'));
 }
-const CS3_STOP_APEX_LID = '9オンス カップ蓋（12オンスもOK）GLDH09BD';
 
 // 連絡文に出てくる商品を探す。カタカナ・漢字・英数字のかたまりごとに、商品名・表示名・ORDER_TEXT_ALIASES と照合する
 // （「ココア」→「プレミアムココア」のように、かたまりが商品名に含まれていれば当たり。1文字のかたまりは商品名と完全一致のみ）。
@@ -8669,7 +8661,6 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
     let hasCase = false;
     detail[names[sid] || sid] = regs[sid] = parsed.items[sid].map(it => {
       if (DISCONTINUED_PRODUCTS[it.code]) warnings.push(`${names[sid] || sid} ${it.name}: ${DISCONTINUED_PRODUCTS[it.code]}`);
-      if ((_portalProductForSheetCode_(it.code) || {}).name === CS3_STOP_APEX_LID && _isOrderStoppedProduct_(_portalProductForSheetCode_(it.code), sid)) warnings.push(`${names[sid] || sid} ${it.name}: CS3の店はアペックスの9オンス蓋を頼まない（CS3用の蓋で頼む）`);
       const info = rowInfo[it.code];
       if (!info) { warnings.push(`発注書に商品が無い: ${names[sid] || sid} ${it.name}（${it.code}）`); return { name: it.name, code: it.code, qty: it.qty, missing: true }; }
       if (it.cases) {   // 「1ケース」はアペックスの発注書のケース入数で換算（ポータルの商品マスタのケース数とは違うことがある）
