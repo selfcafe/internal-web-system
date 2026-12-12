@@ -3657,12 +3657,28 @@ function setStoreChecksheetConfig(storeId, itemIds) {
 function _syncStoreChecksheetCfg() {
   _gasSaveSetting('store_checksheet_cfg', localStorage.getItem(STORE_CHECKSHEET_KEY) || '{}');
 }
+// マシン清掃の分類と、その清掃をする機械(machine_defsのkey)の対応(2026-12-12、亀島でトーヨーの清掃が出ていた件)。
+// CS3はアペックス系なので100RSの清掃に統一する(ユーザー指示)。ccmrczyss1は管理画面で作った「マシン トーヨーベンディング」
+const CHECKSHEET_CATEGORY_MACHINES = {
+  '100rs_clean': ['100rs', 'cs3'],
+  'ccmrczyss1':  ['jcc'],
+};
+// その店舗の機械に合わない清掃分類か。機械が未登録の店舗は判断できないので、どれも合わないとはしない(今までどおり出す)
+function isChecksheetCategoryOtherMachine(storeId, categoryKey) {
+  const need = CHECKSHEET_CATEGORY_MACHINES[categoryKey];
+  if (!need) return false;
+  const machines = getStoreMachines(storeId);
+  if (!machines || !machines.length) return false;
+  return !machines.some(m => need.includes(m));
+}
 // cfgは「除外リスト」（そのIDに一致する項目を非表示にする）。nullなら常に全項目を表示する。
 function getAvailableChecksheetItems(storeId) {
   const cfg = getStoreChecksheetConfig(storeId);
   let items = cfg ? CHECKSHEET_ITEMS.filter(it => !cfg.includes(it.id)) : CHECKSHEET_ITEMS;
   // フルオペ（メーカー管理）店舗はマシン清掃(100rs_clean)をパートナーが行わないため対象外にする
   if (getStoreOperationType(storeId) === 'full') items = items.filter(it => it.category !== '100rs_clean');
+  // その店舗の機械ではないマシン清掃は出さない
+  items = items.filter(it => !isChecksheetCategoryOtherMachine(storeId, it.category));
   return items;
 }
 
@@ -12861,14 +12877,17 @@ function renderChecksheetCfg() {
     CHECKSHEET_CATEGORIES.map(c => {
       const items = byCategory[c.key] || [];
       if (!items.length) return '';
-      const locked = isFullOpe && c.key === '100rs_clean';
+      const lockedFull = isFullOpe && c.key === '100rs_clean';
+      const lockedMachine = !lockedFull && isChecksheetCategoryOtherMachine(sid, c.key);
+      const locked = lockedFull || lockedMachine;
       return `<div class="store-prod-vendor-hdr" style="display:flex;align-items:center;justify-content:space-between">
           <span>${esc(c.label)}</span>
           <label style="font-weight:normal;font-size:11px;display:flex;align-items:center;gap:4px;cursor:pointer;margin-left:8px">
             <input type="checkbox" data-cat-all="${esc(c.key)}" onchange="toggleChecksheetCatAll('${esc(c.key)}',this.checked)" style="width:13px;height:13px;accent-color:#22703d;flex-shrink:0" ${locked ? 'disabled' : ''}>全選択
           </label>
         </div>
-        ${locked ? `<div style="font-size:11px;color:#888;margin:2px 0 6px">フルオペ（メーカー管理）の店舗のため、マシン清掃項目は選択できません。</div>` : ''}
+        ${lockedFull ? `<div style="font-size:11px;color:#888;margin:2px 0 6px">フルオペ（メーカー管理）の店舗のため、マシン清掃項目は選択できません。</div>` : ''}
+        ${lockedMachine ? `<div style="font-size:11px;color:#888;margin:2px 0 6px">この店舗の機械ではないため表示されません（機械は「店舗の機械」の設定で変えられます）。</div>` : ''}
         <div class="store-prod-vendor-grid">` +
         items.map(it => {
           const checked = !locked && (excluded === null || !excluded.has(it.id)) ? 'checked' : '';
@@ -12914,7 +12933,13 @@ async function saveChecksheetCfg() {
   const sid = sel.value;
   // チェックが外れている（＝非表示にしたい）項目だけを除外リストとして保存する。
   // data-catを持つ実項目チェックボックスのみを対象にし、「全選択」トグル（data-cat-all、value未設定）は含めない
-  const excluded = [...container.querySelectorAll('input[data-cat]:not(:checked)')].map(el => el.value);
+  // 選べない(灰色の)項目は画面上チェックが外れているだけなので、保存前の状態をそのまま残す
+  // (機械を変えた時に、ここで保存した覚えのない項目が隠れたままにならないように)
+  const before = new Set(getStoreChecksheetConfig(sid) || []);
+  const excluded = [
+    ...[...container.querySelectorAll('input[data-cat]:not(:checked):not(:disabled)')].map(el => el.value),
+    ...[...container.querySelectorAll('input[data-cat]:disabled')].map(el => el.value).filter(id => before.has(id)),
+  ];
   if (msg) msg.textContent = '保存中…';
   const ok = await setStoreChecksheetConfig(sid, excluded);
   if (msg) {
