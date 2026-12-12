@@ -3230,7 +3230,7 @@ const CHECKSHEET_ITEMS = [
   { id:'c_nozzle2',    category:'100rs_clean', type:'check', name:'コーヒー側小ノズル清掃' },
   { id:'c_cuptray',    category:'100rs_clean', type:'check', name:'カップ受け清掃' },
   { id:'c_waste',      category:'100rs_clean', type:'check', name:'廃液捨て' },
-  { id:'c_grounds',    category:'100rs_clean', type:'check', name:'カス捨て' },
+  { id:'c_grounds',    category:'100rs_clean', type:'check', name:'コーヒー　カス捨て' },
   { id:'c_doorwipe',   category:'100rs_clean', type:'check', name:'取り出し口扉拭き' },
   { id:'c_lidcheck',   category:'100rs_clean', type:'check', name:'蓋、扉はＯＫ？' },
   { id:'c_lightcheck', category:'100rs_clean', type:'check', name:'販売中点灯確認' },
@@ -3527,7 +3527,26 @@ function buildChecksheetCategoryRows() {
         style="background:#22703d;color:white;padding:6px 12px;font-size:12px;font-weight:600;border-radius:6px;border:none;cursor:pointer;font-family:inherit;white-space:nowrap">保存</button>
       <button onclick="deleteChecksheetCategory('${esc(c.key)}')"
         style="background:#e0e0e0;color:#555;padding:6px 10px;font-size:12px;border-radius:6px;border:none;cursor:pointer;font-family:inherit">削除</button>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;font-size:11.5px;color:#555;margin:-2px 0 10px 22px">
+      <span>どの機械の清掃？</span>
+      ${getMachineDefs().map(m => `<label style="display:flex;align-items:center;gap:3px;cursor:pointer">
+        <input type="checkbox" ${checksheetCategoryMachines(c.key).includes(m.key) ? 'checked' : ''}
+          onchange="setChecksheetCategoryMachine('${esc(c.key)}','${esc(m.key)}',this.checked)" style="width:13px;height:13px;accent-color:#22703d">${esc(m.label)}</label>`).join('')}
+      <span style="color:#999">${checksheetCategoryMachines(c.key).length ? '→ この機械がある店だけに出ます' : '→ 機械に関係なく全店に出ます'}</span>
     </div>`).join('');
+}
+// 分類の清掃をする機械を選ぶ(2026-12-12)。どれも選ばない=機械に関係なし(全店に出る)
+function setChecksheetCategoryMachine(categoryKey, machineKey, on) {
+  const c = CHECKSHEET_CATEGORIES.find(x => x.key === categoryKey);
+  if (!c) return;
+  const cur = new Set(checksheetCategoryMachines(categoryKey));
+  if (on) cur.add(machineKey); else cur.delete(machineKey);
+  c.machines = getMachineDefs().map(m => m.key).filter(k => cur.has(k));
+  saveChecksheetCategories();
+  refreshChecksheetCategoryRows();
+  const msg = document.getElementById('cs-category-msg');
+  if (msg) { msg.textContent = '保存しました'; setTimeout(() => { if (msg) msg.textContent = ''; }, 2000); }
 }
 function refreshChecksheetCategoryRows() {
   const el = document.getElementById('cs-category-rows');
@@ -3664,9 +3683,16 @@ const CHECKSHEET_CATEGORY_MACHINES = {
   'ccmrczyss1':  ['jcc'],
 };
 // その店舗の機械に合わない清掃分類か。機械が未登録の店舗は判断できないので、どれも合わないとはしない(今までどおり出す)
+// 分類ごとの機械は管理画面「チェック項目カテゴリ」で選べる(カテゴリの machines、空の配列=機械に関係なし)。
+// まだ選んだことのない分類は上の対応表を使う
+function checksheetCategoryMachines(categoryKey) {
+  const c = CHECKSHEET_CATEGORIES.find(x => x.key === categoryKey);
+  if (c && Array.isArray(c.machines)) return c.machines;
+  return CHECKSHEET_CATEGORY_MACHINES[categoryKey] || [];
+}
 function isChecksheetCategoryOtherMachine(storeId, categoryKey) {
-  const need = CHECKSHEET_CATEGORY_MACHINES[categoryKey];
-  if (!need) return false;
+  const need = checksheetCategoryMachines(categoryKey);
+  if (!need.length) return false;
   const machines = getStoreMachines(storeId);
   if (!machines || !machines.length) return false;
   return !machines.some(m => need.includes(m));
@@ -6669,7 +6695,16 @@ function setStoreProductConfig(storeId, productNames) {
 // 棚卸・チェックシートには残す(残っている在庫を数えて処分できるように)。GAS の _orderableProducts_ も同じ条件。
 // アイスカップ(cs3)は名前が「アイス」で始まるが販売品ではないので対象外
 // 2026-11-26: ロースト(アペックスの Wロースト)も全店で取り扱い終了。終了を知らずに依頼が続いたため、候補から外す
-function isOrderStoppedProduct(p) { return !!p && ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト')); }
+function isOrderStoppedProduct(p, storeId) {
+  if (!p) return false;
+  if ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト')) return true;
+  // 2026-12-12: CS3だけの店はアペックスの9オンス蓋を頼まない(CS3用の蓋がある。残った在庫は使い切るので棚卸・チェックシートには残す)
+  const sid = storeId === undefined ? storeTab : storeId;
+  const m = sid ? (getStoreMachines(sid) || []) : [];
+  if (p.name === CS3_STOP_APEX_LID && m.includes('cs3') && !m.includes('100rs')) return true;
+  return false;
+}
+const CS3_STOP_APEX_LID = '9オンス カップ蓋（12オンスもOK）GLDH09BD';
 // cfgは「除外リスト」（その商品名に一致するものを非表示にする）。nullなら常に全商品を表示する。
 function getAvailableProducts(storeId) {
   const cfg = getStoreProductConfig(storeId);
@@ -8771,9 +8806,10 @@ function lockGroup(groupId) {
   if (stoppedRows.length) {
     const names = stoppedRows.map(r => { const p = prodByName(r.product); return (p && (p.label || p.name)) || r.product; }).join('、');
     backToEdit();
-    alert(`「${names}」は取り扱いを終了したため、依頼できません。
+    alert(`「${names}」は取り扱いを終了したため（またはこの店舗の機械では使わないため）、依頼できません。
 その行を消してから、もう一度依頼してください。` + (stoppedRows.some(r => r.product === 'ロースト') ? `
-（コーヒー豆は「ブレンド」で依頼してください）` : ''));
+（コーヒー豆は「ブレンド」で依頼してください）` : '') + (stoppedRows.some(r => r.product === CS3_STOP_APEX_LID) ? `
+（CS3の機械の蓋は「55D用カップM蓋」「CS3用カップL蓋」で依頼してください）` : ''));
     return;
   }
   // 数量が空・0 の品は依頼しない(2026-11-12)。数を入れないまま依頼され、本部への通知が「？ケース」になり、
@@ -10815,6 +10851,8 @@ function addCustomStore() {
   const region = document.getElementById('new-store-region')?.value;
   const msg    = document.getElementById('store-add-msg');
   if (!name) { msg.style.color='#ef4444'; msg.textContent='店舗名を入力してください'; return; }
+  const machines = [...document.querySelectorAll('#new-store-machines input[data-machine]:checked')].map(el => el.dataset.machine);
+  if (!machines.length) { msg.style.color='#ef4444'; msg.textContent='機械を選んでください'; return; }
   const id = 'cs_' + Date.now();
   const saved = JSON.parse(localStorage.getItem(CUSTOM_STORES_KEY) || '{}');
   saved[id] = { name, region };
@@ -10824,6 +10862,17 @@ function addCustomStore() {
   if (REGIONS[region]) REGIONS[region].stores.push(id);
   const newPw = generateStorePw();
   setStorePassword(id, newPw);
+  // 機械は作るときに必ず選ぶ(2026-12-12 ユーザー決定)。機械をその店の基準にし、
+  // 取扱商品の初期値は機械から決める: 全商品のうち、選んだ機械の仕入先の商品は表示、ほかの機械の仕入先の商品は表示しない。
+  // 機械と関係ない仕入先(販売品・その他など)は全部表示。CS3はアペックスの原料も使うのでアペックスも表示。
+  // あとは店ごとのメニューに合わせて店舗別取扱商品で足し引きする
+  setStoreMachines(id, machines);
+  const defs = getMachineDefs();
+  const machineVendors = new Set(defs.map(m => m.vendor));
+  const myVendors = new Set(defs.filter(m => machines.includes(m.key)).map(m => m.vendor));
+  if (machines.includes('cs3')) myVendors.add('apex');
+  setStoreProductConfig(id, PRODUCTS.filter(p => machineVendors.has(p.vendor) && !myVendors.has(p.vendor)).map(p => p.name));
+  document.querySelectorAll('#new-store-machines input[data-machine]').forEach(el => { el.checked = false; });
   document.getElementById('new-store-name').value = '';
   msg.style.color='#22703d';
   msg.innerHTML = `✓ 「${esc(name)}」を追加しました　<span style="background:#fef9c3;border-radius:4px;padding:2px 10px;font-family:monospace;font-size:12px">パスワード：${esc(newPw)}</span>`;
@@ -12381,6 +12430,10 @@ function _spStoreAdd() {
         <option value="fc">FC</option>
       </select>
       <button onclick="addCustomStore()" style="background:#22703d;color:white;padding:9px 18px;font-size:13px;font-weight:600;border-radius:6px;border:none;cursor:pointer;font-family:inherit">追加</button>
+    </div>
+    <div id="new-store-machines" style="display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:12px;color:#555;margin-bottom:6px">
+      <span>機械（必須）：</span>
+      ${getMachineDefs().map(m => `<label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" data-machine="${esc(m.key)}" style="width:14px;height:14px;accent-color:#22703d">${esc(m.label)}</label>`).join('')}
     </div>
     <div id="store-add-msg" style="font-size:12px;min-height:18px"></div>`;
 }

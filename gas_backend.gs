@@ -7583,12 +7583,20 @@ function _orderableProducts_(storeId) {
   // 全店でアイス(販売品のレディーボーデン各種)の扱いをやめた(2026-10-28)。index.html の isOrderStoppedProduct と同じ条件
   // 2026-11-26: ロースト(アペックスの Wロースト)も全店で取り扱い終了
   return (Array.isArray(all) ? all : []).filter(p => p && p.name && p.name !== 'その他' && excluded.indexOf(p.name) < 0
-    && !_isOrderStoppedProduct_(p));
+    && !_isOrderStoppedProduct_(p, storeId));
 }
 // 発注の候補から外す商品（index.html の isOrderStoppedProduct と同じ条件）。棚卸・チェックシートには残す
-function _isOrderStoppedProduct_(p) {
-  return !!p && ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト'));
+function _isOrderStoppedProduct_(p, storeId) {
+  if (!p) return false;
+  if ((p.vendor === 'sales' && /^アイス/.test(p.name || '')) || (p.vendor === 'apex' && p.name === 'ロースト')) return true;
+  // 2026-12-12: CS3だけの店はアペックスの9オンス蓋を頼まない(CS3用の蓋がある)
+  if (storeId && p.name === CS3_STOP_APEX_LID) {
+    const m = (_settingJson_('store_machines', {}) || {})[storeId] || [];
+    if (m.indexOf('cs3') >= 0 && m.indexOf('100rs') < 0) return true;
+  }
+  return false;
 }
+const CS3_STOP_APEX_LID = '9オンス カップ蓋（12オンスもOK）GLDH09BD';
 
 // 連絡文に出てくる商品を探す。カタカナ・漢字・英数字のかたまりごとに、商品名・表示名・ORDER_TEXT_ALIASES と照合する
 // （「ココア」→「プレミアムココア」のように、かたまりが商品名に含まれていれば当たり。1文字のかたまりは商品名と完全一致のみ）。
@@ -8455,8 +8463,9 @@ function _apexOrderPdf_(ss, sh, label, parentFolder, headerRow) {
 // 発注日入りの行（＝現場から見て「検品待ち」）を入れる。現場が検品済みを押すと、いつもの流れで delivery_history と
 // 当月納品（自動）に入る。数量は袋・本・個（unit_mode=piece）。アペックスの発注書のケース入数で換算済みの数を入れる
 // （ポータルの商品マスタのケース数は発注書と違うことがあるため、ケースのまま入れない）。
-// order_lines は追記専用の明細（仕入先・単価・金額・発注書PDFの名前）。原価・発注履歴の元にする。
-// 同じ行 id が複数回書かれることがある（月初の支店まとめは棚卸のたびに作り直す）ので、読むときは id ごとに最後の行を使う
+// order_lines は発注の明細（仕入先・単価・金額・発注書PDFの名前）。原価・発注履歴の元にする。
+// 同じ行 id を書き直すとき（月初の支店まとめは棚卸のたびに、都度発注は発注書を作り直すたびに書く）は、古い行を消してから足す
+// （2026-12-12〜。以前は追記だけで、作り直しのたびに同じ明細が増えていた＝11月までに300行の重複）
 const SHEET_ORDER_LINES = 'order_lines';
 const ORDER_LINE_COLS = ['id', 'store_id', 'order_date', 'vendor', 'source', 'product', 'portal_code', 'sheet_code',
   'qty', 'unit', 'unit_price', 'amount', 'document', 'created_at'];
@@ -8466,6 +8475,11 @@ function _logOrderLines_(storeId, lines) {
   const sheet = getSheet(SHEET_ORDER_LINES);
   ensureHeaders(sheet, ORDER_LINE_COLS);
   const values = lines.map(l => ORDER_LINE_COLS.map(c => c === 'store_id' ? storeId : (l[c] === undefined || l[c] === null ? '' : l[c])));
+  const ids = new Set(lines.map(l => String(l.id || '')).filter(Boolean));
+  if (ids.size && sheet.getLastRow() > 1) {
+    const col = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+    for (let i = col.length - 1; i >= 0; i--) if (ids.has(String(col[i][0]))) sheet.deleteRow(i + 2);
+  }
   const start = sheet.getLastRow() + 1;
   sheet.getRange(start, ORDER_LINE_COLS.indexOf('order_date') + 1, values.length, 1).setNumberFormat('@');
   sheet.getRange(start, 1, values.length, ORDER_LINE_COLS.length).setValues(values);
@@ -8652,6 +8666,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
     let hasCase = false;
     detail[names[sid] || sid] = regs[sid] = parsed.items[sid].map(it => {
       if (DISCONTINUED_PRODUCTS[it.code]) warnings.push(`${names[sid] || sid} ${it.name}: ${DISCONTINUED_PRODUCTS[it.code]}`);
+      if ((_portalProductForSheetCode_(it.code) || {}).name === CS3_STOP_APEX_LID && _isOrderStoppedProduct_(_portalProductForSheetCode_(it.code), sid)) warnings.push(`${names[sid] || sid} ${it.name}: CS3の店はアペックスの9オンス蓋を頼まない（CS3用の蓋で頼む）`);
       const info = rowInfo[it.code];
       if (!info) { warnings.push(`発注書に商品が無い: ${names[sid] || sid} ${it.name}（${it.code}）`); return { name: it.name, code: it.code, qty: it.qty, missing: true }; }
       if (it.cases) {   // 「1ケース」はアペックスの発注書のケース入数で換算（ポータルの商品マスタのケース数とは違うことがある）
