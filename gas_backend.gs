@@ -7441,7 +7441,7 @@ function _updateAmazonRows_(apiKey, ids, apply) {
 // 注文番号、到着予定、商品の ASIN（/dp/ASIN のリンク）を読み、同じ店・同じ商品（商品一覧の amazon_url の ASIN）の
 // 発注依頼の行に結び付ける。結び付けた行には、納品予定日が空なら到着予定を入れ（以後は Amazon の予定の変化に合わせて直す。
 // 管理者が別の日付を入れた行は触らない）。画面は今までの納品予定日の欄に出るだけ。
-// 記録はメインDBの amazon_mail_track（注文番号×ASIN ごとに1行）。15分ごとのトリガー syncAmazonMail。
+// 記録はメインDBの amazon_mail_track（注文番号×ASIN ごとに1行）。12時間ごとのトリガー syncAmazonMail。
 // 宛名の氏名は最初の空白で切れる（「セルフカフェ　千種店」→「セルフカフェ」）。2026-12-13 にアドレス帳の空白は取った
 const AMZ_STATUS_RANK = { ordered: 1, shipped: 2, out_for_delivery: 3, delivered: 4 };
 
@@ -7552,7 +7552,7 @@ const AMZ_MAIL_FIRST_DAYS = 14;                 // 初回はさかのぼって�
 const AMZ_MATCH_DAYS = 21;                      // 結び付ける相手を探すのは、注文から何日までか
 const AMZ_TRACK_KEEP_DAYS = 60;                 // 記録を残す日数
 
-// 15分ごとのトリガーから。手で動かすときはエディタでこの関数を実行するか ?action=syncAmazonMail（管理者/スクリプト）
+// 12時間ごとのトリガーから。手で動かすときはエディタでこの関数を実行するか ?action=syncAmazonMail（管理者/スクリプト）
 function syncAmazonMail() {
   const props = PropertiesService.getScriptProperties();
   const now = Date.now();
@@ -7709,18 +7709,24 @@ function _amzProductNames_(r, asinToNames, allNames) {
   return allNames.filter(n => { const k = String(n).replace(/[\s\u3000]/g, ''); return k.length >= 4 && t.indexOf(k) >= 0; });
 }
 
-// 15分ごとのトリガーを入れる（無ければ）。エディタから1回実行してもよい。doGet からも6時間に1回確かめる
+// 12時間ごとのトリガーを入れる（無ければ。前の間隔のトリガーが残っていれば消して入れ直す）。エディタから1回実行してもよい。
+// doGet からも6時間に1回確かめる。間隔は 2026-12-13 ユーザー指示「1日とか半日ごとでいい」
+const AMZ_MAIL_TRIGGER_HOURS = 12;
 function installAmazonMailTrigger() {
-  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'syncAmazonMail')) return { ok: true, existed: true };
-  ScriptApp.newTrigger('syncAmazonMail').timeBased().everyMinutes(15).create();
-  return { ok: true, created: true };
+  const props = PropertiesService.getScriptProperties(), kind = AMZ_MAIL_TRIGGER_HOURS + 'h';
+  const ts = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'syncAmazonMail');
+  if (ts.length && props.getProperty('AMZ_MAIL_TRIGGER_KIND') === kind) return { ok: true, existed: true };
+  ts.forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('syncAmazonMail').timeBased().everyHours(AMZ_MAIL_TRIGGER_HOURS).create();
+  props.setProperty('AMZ_MAIL_TRIGGER_KIND', kind);
+  return { ok: true, created: true, replaced: ts.length };
 }
 function _ensureAmazonMailTrigger_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('amz_mail_trigger_ok')) return;
+  if (cache.get('amz_mail_trigger_ok_' + AMZ_MAIL_TRIGGER_HOURS + 'h')) return;
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
-  try { installAmazonMailTrigger(); cache.put('amz_mail_trigger_ok', '1', 6 * 3600); }
+  try { installAmazonMailTrigger(); cache.put('amz_mail_trigger_ok_' + AMZ_MAIL_TRIGGER_HOURS + 'h', '1', 6 * 3600); }
   catch (e) { console.warn('Amazonメールのトリガーを確かめられませんでした: ' + e.message); }
   finally { lock.releaseLock(); }
 }
