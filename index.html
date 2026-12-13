@@ -7661,7 +7661,7 @@ function openStoreTransfer() {
       <label style="${lbl}" for="st-qty">数量（個・袋などバラの数）</label>
       <input id="st-qty" type="number" inputmode="numeric" min="1" step="1" style="${field}" oninput="_updateStoreTransferPreview()">
       <label style="${lbl}" for="st-search">送り先の店</label>
-      <input id="st-search" type="text" placeholder="店舗名で検索…" oninput="filterStoreOptions('st-to', this.value)" style="${field};margin-bottom:6px">
+      <input id="st-search" type="text" placeholder="店舗名で検索…" data-store-search="st-to" oninput="filterStoreOptions('st-to', this.value, event)" style="${field};margin-bottom:6px">
       <select id="st-to" style="${field}" onchange="_updateStoreTransferPreview()"><option value="">選んでください</option>${storeOpts}</select>
       <label style="${lbl}" for="st-note">メモ（任意）</label>
       <input id="st-note" type="text" maxlength="200" style="${field}" placeholder="例：在庫切れのため">
@@ -9852,7 +9852,7 @@ async function renderLostAdmin() {
     <!-- 店舗別一覧 -->
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
       <div style="font-weight:700;font-size:15px;color:#22703d">店舗別一覧</div>
-      <input type="text" placeholder="店舗名で検索..." oninput="filterStoreOptions('admin-lost-store-select', this.value)"
+      <input type="text" placeholder="店舗名で検索..." data-store-search="admin-lost-store-select" oninput="filterStoreOptions('admin-lost-store-select', this.value, event)"
         style="border:1px solid #ddd;border-radius:6px;padding:7px 12px;font-size:13px;font-family:inherit;min-width:140px">
       <select id="admin-lost-store-select" onchange="adminLostStore=this.value;renderLostAdmin()"
         style="border:1px solid #ddd;border-radius:6px;padding:7px 12px;font-size:14px;font-family:inherit;min-width:160px">
@@ -9998,10 +9998,15 @@ async function renderMachinePhotoAdmin() {
    最初に表示されている候補へ自動で切り替え、change イベントも発火させる(2026-08-03修正:
    これをしないと検索欄の見た目だけ変わり、実際の選択値・下部の設定パネルは古い店舗の
    ままになる、という紛らわしい状態になっていた——業務開始管理で発覚) */
-function filterStoreOptions(selId, query) {
-  const q = query.trim().toLowerCase();
-  const sel = document.getElementById(selId);
-  if (!sel) return;
+// 店舗名の検索欄(input に data-store-search="<selectのid>" を付ける)。
+// 2026-12-13: 1文字ごと(日本語の変換中も)に店舗を切り替えて画面全体を描き直していたため、
+// 忘れ物一覧などで検索欄の入力が消え、店舗名を最後まで入力できなかった。
+//   ・変換中(isComposing)は何もしない。変換の確定は compositionend(document で受ける)で拾う
+//   ・店舗の切り替え(selectのchange)は、入力が0.4秒止まってから1回だけ
+//   ・切り替えで描き直された検索欄には、入力した文字・絞り込み・カーソルを戻す
+const _storeSearchTimers = {};
+const _storeSearchGen = {};   // 新しい入力が来たら、前の「欄に戻す」処理を止めるための番号
+function _applyStoreFilter(selId, q) {
   let selectedHidden = false;
   let firstVisible = null;
   document.querySelectorAll(`#${selId} option`).forEach(opt => {
@@ -10010,10 +10015,51 @@ function filterStoreOptions(selId, query) {
     if (!hide && !firstVisible) firstVisible = opt;
     if (opt.selected && hide) selectedHidden = true;
   });
-  if (selectedHidden && firstVisible) {
-    sel.value = firstVisible.value;
+  return { selectedHidden, firstVisible };
+}
+function filterStoreOptions(selId, query, ev) {
+  if (ev && ev.isComposing) return;
+  _storeSearchGen[selId] = (_storeSearchGen[selId] || 0) + 1;
+  const q = query.trim().toLowerCase();
+  if (!document.getElementById(selId)) return;
+  const { selectedHidden, firstVisible } = _applyStoreFilter(selId, q);
+  clearTimeout(_storeSearchTimers[selId]);
+  if (!(selectedHidden && firstVisible)) return;
+  _storeSearchTimers[selId] = setTimeout(() => {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    const r = _applyStoreFilter(selId, q);
+    if (!r.selectedHidden || !r.firstVisible) return;
+    sel.value = r.firstVisible.value;
     sel.dispatchEvent(new Event('change'));
-  }
+    _restoreStoreSearch(selId, query);
+  }, 400);
+}
+// 変換の確定。oncompositionend はHTMLの属性では動かないので、ページ全体で受ける
+document.addEventListener('compositionend', e => {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.storeSearch) filterStoreOptions(t.dataset.storeSearch, t.value);
+});
+// 描き直し(非同期の読み込み後にもう一度描き直すこともある)で空になった検索欄に、入力した文字を戻す。
+// 戻すのは空の欄だけ(その後に打ち始めた文字は上書きしない)。
+function _restoreStoreSearch(selId, query) {
+  const gen = _storeSearchGen[selId];
+  let tries = 0;
+  let restored = null;
+  const tick = () => {
+    if (_storeSearchGen[selId] !== gen) return;
+    const inp = document.querySelector(`input[data-store-search="${selId}"]`);
+    // 作り直された欄にだけ戻す(戻した後に人が消した場合は、もう一度入れない)
+    if (inp && inp !== restored && inp.value === '' && query) {
+      restored = inp;
+      inp.value = query;
+      _applyStoreFilter(selId, query.trim().toLowerCase());
+      inp.focus();
+      try { inp.setSelectionRange(query.length, query.length); } catch (e) {}
+    }
+    if (++tries < 100) setTimeout(tick, 100);
+  };
+  setTimeout(tick, 0);
 }
 
 function toggleLostAccordion(bodyId, arrowId) {
@@ -10502,7 +10548,7 @@ async function renderHistory() {
 
   container.innerHTML = modeBar + statusBar + `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-      <input type="text" placeholder="店舗名で検索..." oninput="filterStoreOptions('admin-hist-store-select', this.value)"
+      <input type="text" placeholder="店舗名で検索..." data-store-search="admin-hist-store-select" oninput="filterStoreOptions('admin-hist-store-select', this.value, event)"
         style="border:1px solid #ddd;border-radius:6px;padding:8px 12px;font-size:13px;font-family:inherit;min-width:140px">
       <select id="admin-hist-store-select" onchange="adminHistDropdownStore=this.value;renderHistory()"
         style="border:1px solid #ddd;border-radius:6px;padding:8px 12px;font-size:14px;font-family:inherit;min-width:180px">
@@ -11492,7 +11538,7 @@ function renderAttendanceAdmin() {
       <div id="attendance-group-body" style="display:none;margin-top:10px">
         <div class="settings-accordion-body">
           <div style="font-size:12px;color:#888;margin-bottom:10px">店舗ごとに業務開始機能のON/OFF・スタッフ一覧・基準座標を設定します。基準座標から300m以内での打刻のみ「OK」判定になります。</div>
-          <input type="text" placeholder="店舗名で検索..." oninput="filterStoreOptions('attendance-cfg-store-sel', this.value)"
+          <input type="text" placeholder="店舗名で検索..." data-store-search="attendance-cfg-store-sel" oninput="filterStoreOptions('attendance-cfg-store-sel', this.value, event)"
             style="border:1px solid #ddd;border-radius:6px;padding:7px 12px;font-size:13px;font-family:inherit;width:100%;margin-bottom:8px;box-sizing:border-box">
           <select id="attendance-cfg-store-sel" style="border:1px solid #ddd;border-radius:6px;padding:7px 10px;font-size:13px;font-family:inherit;width:100%;margin-bottom:12px" onchange="renderAttendanceCfg()">
             ${Object.entries(STORES).map(([sid,sname]) => `<option value="${esc(sid)}">${esc(storeLabel(sid))}</option>`).join('')}
