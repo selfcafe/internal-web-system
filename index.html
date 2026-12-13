@@ -12940,10 +12940,13 @@ async function saveReorderTargetCfg() {
   const msg = document.getElementById('reorder-target-cfg-msg');
   if (!sel || !container) return;
   const sid = sel.value;
-  const targets = {};
+  // 画面に出ていない品（取扱商品から外した品など）の基準値は残す。画面の欄だけで丸ごと作り直すと、
+  // 出ていない品の基準値が保存のたびに消えていた（2026-12-13 藤が丘: ブライトクリーミーを直して保存したら、お菓子9品の基準値が消えた）
+  const targets = Object.assign({}, getReorderTargets(sid));
   container.querySelectorAll('input[data-reorder-code]').forEach(el => {
     const v = el.value.trim();
     if (v !== '') targets[el.dataset.reorderCode] = Number(v);
+    else delete targets[el.dataset.reorderCode];   // 画面で空にした欄は消す（今までどおり）
   });
   if (msg) msg.textContent = '保存中…';
   const ok = await setReorderTargets(sid, targets);
