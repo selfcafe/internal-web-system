@@ -692,6 +692,7 @@ function doGet(e) {
     const _denied = _authGate_(a, e.parameter);
     if (_denied) return json(_denied);
     const _auth = e.parameter.__auth;
+    _ensureAmazonMailTrigger_();   // Amazon の配送メールを読むトリガー（6時間に1回だけ確かめる）
     let result;
     if      (a === '_peekMainSheetTabByGid') result = _peekMainSheetTabByGid_(Number(e.parameter.gid), Number(e.parameter.rows) || 5);
     else if (a === '_listTriggers') result = _listTriggers_();
@@ -699,6 +700,7 @@ function doGet(e) {
     else if (a === '_debugSteraSalesHistory') result = _debugSteraSalesHistory_(e.parameter.storeId, e.parameter.product, e.parameter.days);
     else if (a === '_debugWaterStockMismatch') result = _debugWaterStockMismatch_(e.parameter.storeId, e.parameter.product);
     else if (a === 'getOrders')         result = _filterOrdersForAuth_(getOrders(), _auth);
+    else if (a === 'syncAmazonMail')    result = syncAmazonMail();
     else if (a === 'getSettings')       result = _sanitizeSettingsRows_(getSettings(), _auth);
     else if (a === 'getStoreSettings')  result = _sanitizeSettingsRows_(getStoreSettings(e.parameter.storeId), _auth);
     else if (a === 'getSecretSettings') result = getSecretSettings();
@@ -7432,6 +7434,295 @@ function _updateAmazonRows_(apiKey, ids, apply) {
     } catch (e) { console.error('orders_updated の合図に失敗:', e.message); }
   }
   return { ok: true, marked, already, missing: Array.from(want).filter(id => !found.has(id)) };
+}
+
+// ===== Amazon の配送メールから、発注依頼の納品予定日に到着予定を入れる（2026-12-13） =====
+// Amazon（ビジネス）の注文・発送・配達のメールは selfcafe001 に届く。宛名「<氏名> - <県> - …の代理」の氏名＝店名、
+// 注文番号、到着予定、商品の ASIN（/dp/ASIN のリンク）を読み、同じ店・同じ商品（商品一覧の amazon_url の ASIN）の
+// 発注依頼の行に結び付ける。結び付けた行には、納品予定日が空なら到着予定を入れ（以後は Amazon の予定の変化に合わせて直す。
+// 管理者が別の日付を入れた行は触らない）。画面は今までの納品予定日の欄に出るだけ。
+// 記録はメインDBの amazon_mail_track（注文番号×ASIN ごとに1行）。15分ごとのトリガー syncAmazonMail。
+// 宛名の氏名は最初の空白で切れる（「セルフカフェ　千種店」→「セルフカフェ」）。2026-12-13 にアドレス帳の空白は取った
+const AMZ_STATUS_RANK = { ordered: 1, shipped: 2, out_for_delivery: 3, delivered: 4 };
+
+// 件名から状況を決める。関係ないメール（宣伝・請求など）は null
+function _amzMailStatus_(subject) {
+  const s = String(subject || '').trim();
+  if (/^注文済み/.test(s)) return 'ordered';
+  if (/^発送済み/.test(s)) return 'shipped';
+  if (/^配達中/.test(s)) return 'out_for_delivery';
+  if (/^配達済み/.test(s)) return 'delivered';
+  if (/^配達未完了/.test(s)) return 'undelivered';
+  if (/^配達に関するアップデート/.test(s) || /発送はまだ確認されていません/.test(s)) return 'delayed';
+  if (/キャンセル/.test(s)) return 'canceled';
+  return null;
+}
+
+// 「12月14日に到着予定」「明日到着予定」「木曜日にお届け」「到着予定日: 12月15日」を、メールの日付をもとに yyyy-MM-dd にする
+function _amzEta_(text, mailDate) {
+  const t = String(text || '');
+  const base = new Date(Utilities.formatDate(mailDate, 'Asia/Tokyo', 'yyyy-MM-dd') + 'T00:00:00+09:00');
+  const add = n => Utilities.formatDate(new Date(base.getTime() + n * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const END = '[^\n]{0,30}?(?:到着予定|お届け)';
+  if (new RegExp('(?:本日|今日)' + END).test(t)) return add(0);
+  if (new RegExp('明日' + END).test(t)) return add(1);
+  const md = t.match(new RegExp('(\\d{1,2})月(\\d{1,2})日' + END)) || t.match(/到着予定日?[:：]?\s*(\d{1,2})月(\d{1,2})日/);
+  if (md) {
+    const y0 = Number(Utilities.formatDate(mailDate, 'Asia/Tokyo', 'yyyy')), m0 = Number(Utilities.formatDate(mailDate, 'Asia/Tokyo', 'M'));
+    const m = Number(md[1]), d = Number(md[2]);
+    const y = (m < m0 - 6) ? y0 + 1 : (m > m0 + 6 ? y0 - 1 : y0);
+    return y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
+  }
+  const wd = t.match(new RegExp('([月火水木金土日])曜日' + END));
+  if (wd) {
+    const want = '日月火水木金土'.indexOf(wd[1]);
+    const cur = Number(Utilities.formatDate(base, 'Asia/Tokyo', 'u')) % 7;   // u: 1=月…7=日 → 日=0
+    let n = (want - cur + 7) % 7; if (n === 0) n = 7;
+    return add(n);
+  }
+  return '';
+}
+
+// メール1通を読む。{ status, orders:[{ name, pref, orderNo, eta, items:[{asin, qty}] }] }。関係ないメールは null。
+// 注文確認は複数の注文が1通にまとまることがある（注文ごとに「到着予定・宛名・注文番号・品」の塊が並ぶ）。
+// 品の ASIN は HTML のリンク（/dp/ASIN、転送URLの中は %2Fdp%2F）。1品につき画像と品名の2本が続くので、続けて同じものは1つにし、
+// 本文の「数量:」の並びと順番で合わせる（数が合わないメールは ASIN を使わない）
+function _amzParseMail_(subject, plain, html, mailDate) {
+  const status = _amzMailStatus_(subject);
+  if (!status) return null;
+  const p = String(plain || '').replace(/\r/g, '');
+  const nameRe = /^[ \t]*([^\n]+?) - ([^\n -]+?[都道府県]) - [^\n]*代理[ \t]*$/gm;
+  const heads = [];
+  let m;
+  while ((m = nameRe.exec(p))) heads.push({ at: m.index, end: m.index + m[0].length, name: m[1].trim(), pref: m[2] });
+  const asinSeq = [];
+  String(html || '').replace(/(?:\/|%2F)(?:dp|gp(?:\/|%2F)product)(?:\/|%2F)([A-Z0-9]{10})/g, (_, a) => {
+    if (asinSeq[asinSeq.length - 1] !== a) asinSeq.push(a); return _; });
+  const orders = [];
+  heads.forEach((hd, i) => {
+    const before = p.slice(i ? heads[i - 1].end : 0, hd.at);
+    const body = p.slice(hd.end, i + 1 < heads.length ? heads[i + 1].at : p.length);
+    const etaPart = before.split(/\n\s*\*[^\n]*\n/).pop();   // 前の注文の品より後ろ＝この注文の到着予定
+    const no = (body.match(/(\d{3}-\d{7}-\d{7})/) || [])[1] || '';
+    const qtys = []; body.replace(/数量[:：]\s*(\d+)/g, (_, q) => { qtys.push(Number(q)); return _; });
+    const titles = []; body.replace(/^\* ([^\n]+)/gm, (_, t) => { titles.push(t.trim()); return _; });
+    orders.push({ name: hd.name, pref: hd.pref, orderNo: no, eta: _amzEta_(etaPart, mailDate), qtys, titles });
+  });
+  if (!orders.length) {   // 宛名の無い短い知らせ（「発送はまだ確認されていません」など）は件名の注文番号だけ
+    const no = (String(subject).match(/(\d{3}-\d{7}-\d{7})/) || [])[1];
+    if (!no) return null;
+    orders.push({ name: '', pref: '', orderNo: no, eta: _amzEta_(p, mailDate), qtys: [], titles: [] });
+  }
+  const totalItems = orders.reduce((n, o) => n + o.qtys.length, 0);
+  let k = 0;
+  orders.forEach(o => {
+    o.items = o.qtys.map((q, j) => ({ asin: totalItems === asinSeq.length ? asinSeq[k + j] : '', qty: q, title: o.titles[j] || '' }));
+    k += o.qtys.length;
+    delete o.qtys; delete o.titles;
+  });
+  return { status, orders };
+}
+
+// 宛名の氏名 → ポータルの店舗ID。「セルフカフェ」「店」・空白・「駅」を外し、ヶ/ケ→が でそろえて比べる。
+// 完全一致 → 宛名に含まれる店名のうち一番長いもの → 宛名を含む店名が1つだけ、の順。決まらなければ ''
+const AMZ_NAME_ALIASES = { '大垣': 'cs_1793606772026' };   // 宛名の正規化後 → 店舗ID（自動で決まらない分だけ）
+function _amzNorm_(s) {
+  return String(s || '').replace(/^\s*セル(?:フ)?カフェ/, '').replace(/[\s　]/g, '').replace(/店$/, '')
+    .replace(/駅/g, '').replace(/[ヶケ]/g, 'が').replace(/り$/, '').toLowerCase();
+}
+function _amzResolveStore_(name, storeNames) {
+  if (!/^\s*セル(?:フ)?カフェ/.test(String(name || ''))) return '';
+  const n = _amzNorm_(name);
+  if (!n) return '';
+  if (AMZ_NAME_ALIASES[n]) return AMZ_NAME_ALIASES[n];
+  const list = Object.keys(storeNames).map(id => ({ id, n: _amzNorm_(storeNames[id]) })).filter(x => x.n);
+  const exact = list.filter(x => x.n === n);
+  if (exact.length === 1) return exact[0].id;
+  const inName = list.filter(x => x.n.length >= 2 && n.indexOf(x.n) >= 0).sort((a, b) => b.n.length - a.n.length);
+  if (inName.length && (inName.length === 1 || inName[0].n.length > inName[1].n.length)) return inName[0].id;
+  const hasName = list.filter(x => n.length >= 2 && x.n.indexOf(n) >= 0);
+  if (hasName.length === 1) return hasName[0].id;
+  return '';
+}
+
+const SHEET_AMZ_TRACK = 'amazon_mail_track';
+const AMZ_TRACK_COLS = ['order_no', 'asin', 'store_id', 'mail_name', 'qty', 'status', 'status_at', 'eta', 'order_row_id', 'eta_written', 'updated_at', 'first_at', 'title'];
+const AMZ_MAIL_LAST_KEY = 'AMZ_MAIL_LAST_TS';   // 読み終えた一番新しいメールの時刻(ミリ秒)
+const AMZ_MAIL_FIRST_DAYS = 14;                 // 初回はさかのぼって読む日数
+const AMZ_MATCH_DAYS = 21;                      // 結び付ける相手を探すのは、注文から何日までか
+const AMZ_TRACK_KEEP_DAYS = 60;                 // 記録を残す日数
+
+// 15分ごとのトリガーから。手で動かすときはエディタでこの関数を実行するか ?action=syncAmazonMail（管理者/スクリプト）
+function syncAmazonMail() {
+  const props = PropertiesService.getScriptProperties();
+  const now = Date.now();
+  const last = Number(props.getProperty(AMZ_MAIL_LAST_KEY) || 0) || (now - AMZ_MAIL_FIRST_DAYS * 86400000);
+  const days = Math.min(AMZ_MAIL_FIRST_DAYS, Math.ceil((now - last) / 86400000) + 1);
+  // ロックの外で読む（メール・店名・商品の ASIN）
+  const events = [];
+  let newest = last;
+  for (let start = 0; start < 500; start += 100) {
+    const threads = GmailApp.search('from:amazon.co.jp newer_than:' + days + 'd', start, 100);
+    threads.forEach(th => th.getMessages().forEach(msg => {
+      const t = msg.getDate().getTime();
+      if (t <= last) return;
+      if (t > newest) newest = t;
+      let parsed = null;
+      try { parsed = _amzParseMail_(msg.getSubject(), msg.getPlainBody(), msg.getBody(), msg.getDate()); }
+      catch (e) { console.warn('Amazonメールを読めませんでした: ' + msg.getSubject() + ' ' + e.message); }
+      if (parsed) events.push({ at: t, status: parsed.status, orders: parsed.orders });
+    }));
+    if (threads.length < 100) break;
+  }
+  if (!events.length) { props.setProperty(AMZ_MAIL_LAST_KEY, String(newest)); return { ok: true, mails: 0 }; }
+  events.sort((a, b) => a.at - b.at);
+  const storeNames = _storeNames_();
+  const asinToNames = {};
+  const urls = _amazonUrlMap_();
+  Object.keys(urls).forEach(name => {
+    const m = String(urls[name]).match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/);
+    if (m) (asinToNames[m[1]] = asinToNames[m[1]] || []).push(name);
+  });
+
+  const allNames = (_settingJson_('all_products', []) || []).map(p => p && p.name).filter(Boolean);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { console.warn('syncAmazonMail: ロックが取れないので次回にします'); return { ok: false, busy: true }; }
+  let changedOrders = 0, out;
+  try {
+    const tsheet = getSheet(SHEET_AMZ_TRACK);
+    ensureHeaders(tsheet, AMZ_TRACK_COLS);
+    const track = sheetRows(tsheet, AMZ_TRACK_COLS).map(r => { AMZ_TRACK_COLS.forEach(c => { r[c] = (r[c] === null || r[c] === undefined) ? '' : String(r[c] instanceof Date ? _dateStr(r[c]) : r[c]); }); return r; });
+    const byKey = {};
+    track.forEach(r => { byKey[r.order_no + '|' + r.asin] = r; });
+    const stamp = t => Utilities.formatDate(new Date(t), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+    const applyStatus = (r, ev, eta) => {
+      const cur = r.status, nx = ev.status;
+      const curRank = AMZ_STATUS_RANK[cur] || 0, nxRank = AMZ_STATUS_RANK[nx];
+      if (cur === 'delivered' && nx !== 'delivered') { /* 届いた後の知らせでは戻さない */ }
+      else if (nxRank) { if (nxRank >= curRank || cur === 'delayed' || cur === 'undelivered') r.status = nx; }
+      else r.status = nx;   // delayed / undelivered / canceled
+      r.status_at = stamp(ev.at);
+      if (nx === 'delivered') r.eta = Utilities.formatDate(new Date(ev.at), 'Asia/Tokyo', 'yyyy-MM-dd');
+      else if (eta && r.status !== 'delivered') r.eta = eta;
+      r.updated_at = stamp(Date.now());
+    };
+    events.forEach(ev => ev.orders.forEach(o => {
+      if (!o.orderNo) return;
+      const sid = o.name ? _amzResolveStore_(o.name, storeNames) : '';
+      const known = track.filter(r => r.order_no === o.orderNo);
+      const items = (o.items || []).filter(it => it.asin);
+      if (!items.length) { known.forEach(r => applyStatus(r, ev, o.eta)); return; }   // 品の分からない知らせは、その注文の全部に
+      items.forEach(it => {
+        const key = o.orderNo + '|' + it.asin;
+        let r = byKey[key];
+        if (!r) {
+          r = {}; AMZ_TRACK_COLS.forEach(c => { r[c] = ''; });
+          r.order_no = o.orderNo; r.asin = it.asin; r.first_at = stamp(ev.at);   // 最初に見たメール＝だいたい注文した時
+          track.push(r); byKey[key] = r;
+        }
+        if (sid && !r.store_id) r.store_id = sid;
+        if (o.name) r.mail_name = o.name;
+        if (it.qty) r.qty = String(it.qty);
+        if (it.title) r.title = it.title.slice(0, 200);
+        applyStatus(r, ev, o.eta);
+      });
+    }));
+
+    // 発注依頼の行に結び付け、納品予定日を入れる
+    const osheet = getSheet(SHEET_ORDERS);
+    const data = osheet.getLastRow() > 1 ? osheet.getDataRange().getValues() : [[]];
+    const h = data[0].map(String), ix = c => h.indexOf(c);
+    const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    const used = new Set(track.map(r => r.order_row_id).filter(Boolean));
+    const rowById = {};
+    for (let i = 1; i < data.length; i++) rowById[String(data[i][ix('id')])] = i;
+    const isTrue = v => v === true || String(v) === 'TRUE';
+    track.forEach(r => {
+      if (r.order_row_id || !r.store_id || r.status === 'canceled') return;
+      const names = _amzProductNames_(r, asinToNames, allNames);
+      if (!names.length) return;
+      const firstAt = r.first_at ? new Date(r.first_at.replace(' ', 'T') + ':00+09:00').getTime() : now;
+      if (now - firstAt > AMZ_MATCH_DAYS * 86400000) return;
+      const day = t => Utilities.formatDate(new Date(t), 'Asia/Tokyo', 'yyyy-MM-dd');
+      const orderedOn = day(firstAt), latestReq = day(firstAt + 86400000), oldestReq = day(firstAt - 30 * 86400000);
+      const gap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+      // Amazon で注文した日より後の依頼・30日より前の依頼は別の注文。発注日（なければ依頼日）が注文日に近い行を選ぶ
+      let best = -1, bestScore = 1e9;
+      for (let i = 1; i < data.length; i++) {
+        const d = data[i], id = String(d[ix('id')]);
+        if (used.has(id) || _normalizeStoreId_(String(d[ix('store_id')])) !== r.store_id) continue;
+        if (names.indexOf(String(d[ix('product')])) < 0 || isTrue(d[ix('denied')])) continue;
+        const ord = _dateStr(d[ix('order_date')]) || '';
+        if (!isTrue(d[ix('is_new')]) && !ord) continue;   // 依頼していない下書きは除く
+        const req = _dateStr(d[ix('request_date')]) || ord;
+        if (!req || req > latestReq || req < oldestReq) continue;
+        if (ord && gap(ord, orderedOn) > 3) continue;   // 発注日が入っているのに Amazon の注文日と離れている
+        const score = gap(ord || req, orderedOn);
+        if (score < bestScore) { best = i; bestScore = score; }
+      }
+      if (best > 0) { r.order_row_id = String(data[best][ix('id')]); used.add(r.order_row_id); }
+    });
+    track.forEach(r => {
+      if (!r.order_row_id || !r.eta || r.status === 'canceled') return;
+      const i = rowById[r.order_row_id];
+      if (i === undefined) return;   // 納品済みになって発注タブから消えた
+      const cur = _dateStr(data[i][ix('delivery_date')]) || '';
+      if (cur && cur !== r.eta_written) return;   // 管理者が入れた日付は触らない
+      if (cur !== r.eta) {
+        osheet.getRange(i + 1, ix('delivery_date') + 1).setNumberFormat('@').setValue(r.eta);
+        changedOrders++;
+      }
+      r.eta_written = r.eta;
+    });
+
+    // 古い記録を消して書き直す（この表はこの処理だけが書く）
+    const keepFrom = Utilities.formatDate(new Date(now - AMZ_TRACK_KEEP_DAYS * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd');
+    const keep = track.filter(r => !r.status_at || r.status_at.slice(0, 10) >= keepFrom);
+    if (tsheet.getLastRow() > 1) tsheet.getRange(2, 1, tsheet.getLastRow() - 1, AMZ_TRACK_COLS.length).clearContent();
+    if (keep.length) {
+      tsheet.getRange(2, 1, keep.length, AMZ_TRACK_COLS.length).setNumberFormat('@')
+        .setValues(keep.map(r => AMZ_TRACK_COLS.map(c => r[c] || '')));
+    }
+    props.setProperty(AMZ_MAIL_LAST_KEY, String(newest));
+    out = { ok: true, mails: events.length, tracked: keep.length, changedOrders,
+      unmatchedStores: Array.from(new Set(keep.filter(r => !r.store_id && r.mail_name).map(r => r.mail_name))) };
+  } finally { lock.releaseLock(); }
+  if (changedOrders) {
+    try {
+      UrlFetchApp.fetch('https://selfcafe-internal-web-system-default-rtdb.firebaseio.com/orders_updated.json', {
+        method: 'put', contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify({ ts: Date.now(), by: 'gas-amazon-mail' }) });
+    } catch (e) { console.error('orders_updated の合図に失敗:', e.message); }
+  }
+  return out;
+}
+
+// Amazon の品 → ポータルの商品名。商品一覧の amazon_url の ASIN が一番確か。同じ品を別の ASIN で買うことがある
+// （トイレットペーパーの72ロール・再生紙、ペーパータオルの別パック、別の店の水など）ので、ポータルの商品名（4文字以上）が
+// Amazon の品名に入っていれば同じ品とみなす。短い名前（水など）は AMZ_ASIN_ALIASES に ASIN で足す
+const AMZ_ASIN_ALIASES = { B07CN1WJFS: '水' };
+function _amzProductNames_(r, asinToNames, allNames) {
+  if (asinToNames[r.asin]) return asinToNames[r.asin];
+  if (AMZ_ASIN_ALIASES[r.asin]) return [AMZ_ASIN_ALIASES[r.asin]];
+  const t = String(r.title || '').replace(/[\s\u3000]/g, '');
+  if (!t) return [];
+  return allNames.filter(n => { const k = String(n).replace(/[\s\u3000]/g, ''); return k.length >= 4 && t.indexOf(k) >= 0; });
+}
+
+// 15分ごとのトリガーを入れる（無ければ）。エディタから1回実行してもよい。doGet からも6時間に1回確かめる
+function installAmazonMailTrigger() {
+  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'syncAmazonMail')) return { ok: true, existed: true };
+  ScriptApp.newTrigger('syncAmazonMail').timeBased().everyMinutes(15).create();
+  return { ok: true, created: true };
+}
+function _ensureAmazonMailTrigger_() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('amz_mail_trigger_ok')) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try { installAmazonMailTrigger(); cache.put('amz_mail_trigger_ok', '1', 6 * 3600); }
+  catch (e) { console.warn('Amazonメールのトリガーを確かめられませんでした: ' + e.message); }
+  finally { lock.releaseLock(); }
 }
 
 // ===== 権限の承認のやり直し（2026-10-15） =====
