@@ -2546,12 +2546,13 @@ function getInventoryPeriodData(storeId, periodLabel) {
 // GAS側はappend-onlyのログシートに記録し、読み出し時に合計する（saveOrders等の
 // 全件削除→再送信と違い、既存行を書き換えないので同時実行でも壊れない）
 const INVENTORY_DELIVERY_KEY = 'inventory_delivery_auto_data';
-function addInventoryDeliveryAuto(storeId, periodLabel, productName, pieces) {
+function addInventoryDeliveryAuto(storeId, periodLabel, productName, pieces, localOnly) {
   const all = JSON.parse(localStorage.getItem(INVENTORY_DELIVERY_KEY) || '{}');
   if (!all[storeId]) all[storeId] = {};
   if (!all[storeId][periodLabel]) all[storeId][periodLabel] = {};
   all[storeId][periodLabel][productName] = (all[storeId][periodLabel][productName] || 0) + pieces;
   localStorage.setItem(INVENTORY_DELIVERY_KEY, JSON.stringify(all));
+  if (localOnly) return;
   gasPost('recordInventoryDelivery', { storeId, periodLabel, product: productName, qty: pieces })
     .catch(e => console.error('納品自動集計の送信エラー:', e));
 }
@@ -8910,13 +8911,14 @@ function deliveredPiecesForRow(row) {
   }
   return qtyToPieces(prodByName(row.product), row.qty, row.unitMode);
 }
-function recordDeliveredRows(storeId, rows) {
+// localOnly: サーバーにはもう記録済み(端末の手元の数だけ足す)
+function recordDeliveredRows(storeId, rows, localOnly) {
   const period = getInventoryPeriod(new Date());
   rows.forEach(row => {
     if (!row.product) return;
     const pieces = deliveredPiecesForRow(row);
     if (pieces == null || !pieces) return;
-    addInventoryDeliveryAuto(storeId, period.label, row.product, pieces);
+    addInventoryDeliveryAuto(storeId, period.label, row.product, pieces, localOnly);
   });
 }
 
@@ -8933,14 +8935,16 @@ async function markDelivered(id) {
 }
 // 納品済みの処理そのもの(確認なし)。発注タブのボタンと「届きましたか？」の確認(askOverdueDeliveries)の両方から使う
 // override: 届いた数が違うとき(openDeliveryMismatch)に、届いた数(actualQty/actualUnitMode)と備考を差し替えて納品済みにする
-async function _markDeliveredCore(id, override) {
+// serverDone: サーバーがもう納品済みにした(reportDeliveryMismatch)。端末の表示と当月納品の手元の数だけ直す
+async function _markDeliveredCore(id, override, serverDone) {
   const row0 = storeRows.find(r=>r.id===id); if (!row0) return;
   const row = override ? { ...row0, ...override } : row0;
   if (_markDeliveredInProgress.has(id)) return;
   _markDeliveredInProgress.add(id);
   try {
     let duplicate = false;
-    try {
+    if (serverDone) duplicate = !!serverDone.duplicate;
+    else try {
       const res = await gasPost('saveDeliveryHistory', { storeId: storeTab, row: _rowToDb(row, storeTab) });
       if (res && res.error) throw new Error(res.error);
       // すでに納品済みの依頼(別の端末が生き返らせた行)。当月納品に二重に足さない(2026-11-25)
@@ -8951,7 +8955,7 @@ async function _markDeliveredCore(id, override) {
       console.error('saveDeliveryHistory error (falling back to localStorage):', e);
       _saveLocalH(storeTab, [..._loadLocalH(storeTab), {...row, deliveredAt:Date.now()}]);
     }
-    if (!duplicate) recordDeliveredRows(storeTab, [row]);
+    if (!duplicate) recordDeliveredRows(storeTab, [row], !!serverDone);
     storeRows = storeRows.filter(r=>r.id!==id);
     saveA(storeTab, storeRows);
     renderStore();
@@ -9011,17 +9015,22 @@ function openDeliveryMismatch(id) {
       const memo = ov.querySelector('#dm-note').value.trim();
       const btn = ov.querySelector('#dm-send');
       btn.disabled = true; btn.style.opacity = '.6'; msg.style.color = '#475569'; msg.textContent = '送っています…';
+      const add = `【届いた数が違う】発注 ${o.qty}${o.unit}／届いた ${n}${o.unit}` + (memo ? `（${memo}）` : '');
+      const override = { actualQty: n, actualUnitMode: o.mode, note: (row.note ? row.note + '\n' : '') + add };
+      // 2026-12-14〜: 知らせると同時にサーバーで納品済みにする(連絡だけ届いて納品済みが抜けないように)
+      const dRow = { ...row, ...override };
+      let r;
       try {
-        const r = await gasPost('reportDeliveryMismatch', { storeId: storeTab, product: label,
-          ordered: `${o.qty} ${o.unit}`, delivered: `${n} ${o.unit}`, orderDate: row.orderDate || '', requestDate: row.requestDate || '', note: memo });
+        r = await gasPost('reportDeliveryMismatch', { storeId: storeTab, product: label,
+          ordered: `${o.qty} ${o.unit}`, delivered: `${n} ${o.unit}`, orderDate: row.orderDate || '', requestDate: row.requestDate || '', note: memo,
+          row: _rowToDb(dRow, storeTab), pieces: deliveredPiecesForRow(dRow), periodLabel: getInventoryPeriod(new Date()).label });
         if (r && r.error) throw new Error(r.error);
       } catch (e) {
         btn.disabled = false; btn.style.opacity = ''; msg.style.color = '#dc2626';
         msg.textContent = '送れませんでした。もう一度押してください（' + e.message + '）';
         return;
       }
-      const add = `【届いた数が違う】発注 ${o.qty}${o.unit}／届いた ${n}${o.unit}` + (memo ? `（${memo}）` : '');
-      await _markDeliveredCore(id, { actualQty: n, actualUnitMode: o.mode, note: (row.note ? row.note + '\n' : '') + add });
+      await _markDeliveredCore(id, override, r && r.delivered ? { duplicate: !!r.duplicate } : null);
       alert('本部に送りました。届いた数で「納品済み」にしました。');
       close(true);
     };

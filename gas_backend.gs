@@ -4424,9 +4424,22 @@ function saveDeliveryHistory(storeId, row) {
 }
 
 // 店舗の「届いた数が違う」(2026-11-06)。発注した数(本部が直した数を含む)と届いた数が違うと、本部(塩川用Bot)へ知らせる。
-// 納品済みにするのは画面側(届いた数で saveDeliveryHistory)。ここは知らせるだけ
+// 2026-12-14〜: 画面が row(届いた数に差し替えた発注の行)と pieces(当月納品に足すバラの数)を付けて送ったら、
+// 知らせる前にここで納品済みにする(納品の記録・当月納品・発注の行の削除)。以前は知らせたあと画面が別に
+// saveDeliveryHistory を送っていたので、送ったあと画面を閉じる・電波が切れると「本部には連絡が来たのに
+// 納品済みになっていない」になった(12/14 神沢のトイレットペーパー)。納品済みにできなければ知らせない。
+// row の無い古い画面からは、今までどおり知らせるだけ(画面が納品済みにする)
 function reportDeliveryMismatch(storeId, b) {
   if (!storeId || !b || !b.product || !b.delivered) return { error: '商品と届いた数は必須です' };
+  let delivered = false, duplicate = false;
+  if (b.row && b.row.id) {
+    const sr = saveDeliveryHistory(storeId, b.row);
+    if (!sr || sr.error) return { error: (sr && sr.error) || '納品済みにできませんでした' };
+    duplicate = !!sr.duplicate;
+    const pieces = Number(b.pieces);
+    if (!duplicate && b.periodLabel && b.row.product && pieces > 0) recordInventoryDelivery(storeId, b.periodLabel, b.row.product, pieces);
+    delivered = true;
+  }
   const clip = v => String(v == null ? '' : v).slice(0, 200);
   const lines = ['【届いた数が違う】' + (_storeNames_()[storeId] || storeId),
     '商品: ' + clip(b.product),
@@ -4439,9 +4452,9 @@ function reportDeliveryMismatch(storeId, b) {
   const content = lines.join('\n');
   let r = null;
   try { r = submitBugReport(storeId, 'request', content, 'partner', '', [], '', ''); } catch (e) { console.error('届いた数の違いを一覧に残せませんでした: ' + e.message); }
-  if (!r || r.error || !r._notify) { sendBugReportToOwnerBot_(content); return { ok: true }; }
+  if (!r || r.error || !r._notify) { sendBugReportToOwnerBot_(content); return { ok: true, delivered, duplicate }; }
   r._notify.isNew = false;
-  return { ok: true, no: r.no, _notify: r._notify };
+  return { ok: true, no: r.no, delivered, duplicate, _notify: r._notify };
 }
 
 // 全店舗一括削除（clearAllOrders）からのみ呼ばれる想定。対象店舗の行をすべて削除する
