@@ -11597,8 +11597,9 @@ function sendDailyAttendanceCheck() {
       const actualDays = new Set(
         attendanceRows
           .filter(r => String(r.store_id) === String(storeId) && (r.name || '') === name
-            && r.within_range === true && String(r.clocked_at).startsWith(monthLabel))
-          .map(r => String(r.clocked_at).slice(0, 10))
+            && r.within_range === true && r.clocked_at)
+          .map(r => _businessDateFromDateTime_(String(r.clocked_at)))
+          .filter(d => d.startsWith(monthLabel))
       ).size;
       if (actualDays < target) {
         bucketFor(storeId).underTarget.push('・店舗ID:' + _storeIdLabel_(storeId) + ' ' + (name || '(未登録名)') + '（実績' + actualDays + '/目標' + target + '日）');
@@ -11709,8 +11710,9 @@ function sendMonthlyAttendanceCheck() {
       const actualDays = new Set(
         attendanceRows
           .filter(r => String(r.store_id) === String(storeId) && (r.name || '') === name
-            && r.within_range === true && String(r.clocked_at).startsWith(monthLabel))
-          .map(r => String(r.clocked_at).slice(0, 10))
+            && r.within_range === true && r.clocked_at)
+          .map(r => _businessDateFromDateTime_(String(r.clocked_at)))
+          .filter(d => d.startsWith(monthLabel))
       ).size;
       if (actualDays < target) {
         bucketFor(storeId).push('・店舗ID:' + _storeIdLabel_(storeId) + ' ' + (name || '(未登録名)') + '（' + monthLabel + '実績' + actualDays + '/目標' + target + '日）');
