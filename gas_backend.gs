@@ -8339,14 +8339,6 @@ function rebuildApexDraft(storeId) {
   return { ok: true, rows: rows.length, note: _apexDraftForOrderRows_(storeId, rows) || '' };
 }
 
-// 青森弘前駅前（盛岡の注文書。2026-12-17 支店設定を追加）の未発注のアペックスの依頼から、発注書と Gmail の下書きを作る。
-// Apps Script のエディタでこの関数を選んで「実行」するだけで使える（管理者の鍵は不要）。作ったあとは下書きの宛先・中身を確認して送る
-function rebuildApexDraftHirosaki() {
-  const out = rebuildApexDraft('cs_1793716950994');
-  Logger.log(JSON.stringify(out));
-  return out;
-}
-
 function buildAmazonList(periodLabel) {
   const targetsAll = _getReorderTargets_();
   const meta = _productMeta_();
