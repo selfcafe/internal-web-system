@@ -8339,6 +8339,52 @@ function rebuildApexDraft(storeId) {
   return { ok: true, rows: rows.length, note: _apexDraftForOrderRows_(storeId, rows) || '' };
 }
 
+// 夜の「未対応の発注依頼」通知（2026-12-17 塩川さん「当日中に発注対応されてない通知があったら知らせてほしい」）。
+// 毎日20時に、まだ発注済み・否認になっていない依頼（新着のまま・発注日なし）を店ごとにまとめて、塩川用Botの発注グループへ送る。
+// 当日分と前の日以前の分を分けて出す。1件も無い日は送らない。送り先は Bot の通知先の表（種類 order）。
+// Bot側の窓口は Amazon.gs の apiOrderReminder_（action 'orderReminder'）。Bot側がまだ対応していない時は受け取られないだけ
+function sendEveningOrderReminder() {
+  const isT = v => v === true || String(v) === 'TRUE';
+  const meta = _productMeta_();
+  const names = _storeNames_();
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const rows = getOrders().filter(r => r && r.product && isT(r.is_new) && !isT(r.denied) && !_dateStr(r.order_date));
+  if (!rows.length) return { ok: true, sent: 0 };
+  const byStore = {};
+  rows.forEach(r => { (byStore[r.store_id] = byStore[r.store_id] || []).push(r); });
+  let todayN = 0, oldN = 0;
+  const lines = [];
+  Object.keys(byStore).forEach(sid => {
+    const parts = byStore[sid].map(r => {
+      const d = _dateStr(r.request_date) || '';
+      const isToday = !d || d === today;
+      if (isToday) todayN++; else oldN++;
+      const label = r.product === 'その他' ? ('その他（' + String(r.note || '').trim().slice(0, 20) + '）') : String(r.label || r.product);
+      return label + ' ×' + _orderQtyText_(r, meta) + (isToday ? '' : '（' + d.slice(5).replace('-', '/') + '依頼）');
+    });
+    lines.push('■' + (names[sid] || sid) + '\n' + parts.join('\n'));
+  });
+  const head = '【未対応の発注依頼】' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'M/d HH:mm') + ' 時点\n' +
+    '当日の依頼 ' + todayN + '件・前の日までの依頼 ' + oldN + '件が、まだ発注済み・否認になっていません。\n' +
+    '通知の［発注した］［否認する］か、ポータルの管理画面で対応してください。';
+  const text = (head + '\n\n' + lines.join('\n\n')).slice(0, 1900);
+  const props = PropertiesService.getScriptProperties();
+  const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
+  if (!url || !apiKey) { console.warn('未対応の発注依頼の通知: GBP_PHOTO_BOT_URL / GBP_PHOTO_BOT_API_KEY が未設定のため送りません'); return { ok: false }; }
+  const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ action: 'orderReminder', apiKey, text }) });
+  let out = {};
+  try { out = JSON.parse(res.getContentText()); } catch (e) {}
+  if (!out.ok) console.warn('未対応の発注依頼の通知が受け取られませんでした(Bot側が未対応の可能性) ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 120));
+  return { ok: !!out.ok, todayN, oldN };
+}
+
+// デプロイ後、Apps Script エディタで一度だけ手動実行する（毎日20時台に sendEveningOrderReminder を動かすトリガーを作る。何度実行しても1つだけ）
+function setEveningOrderReminderTrigger() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'sendEveningOrderReminder').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sendEveningOrderReminder').timeBased().atHour(20).nearMinute(0).everyDays(1).inTimezone('Asia/Tokyo').create();
+}
+
 function buildAmazonList(periodLabel) {
   const targetsAll = _getReorderTargets_();
   const meta = _productMeta_();
