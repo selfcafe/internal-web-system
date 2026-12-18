@@ -5783,12 +5783,12 @@ async function handleOrderPhotoUpload(groupId, input) {
   input.value = '';
   if (!urls.length) return;
   // アップロード中に描画し直されることがあるので、グループは送った後に探し直す
-  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId);
+  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId && !g[0].locked);
   if (grp) { grp[0].imageUrl = orderPhotoUrls(grp[0]).concat(urls).join(','); saveA(storeTab, storeRows); renderStore(); }
 }
 
 function removeOrderPhoto(groupId, idx) {
-  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId);
+  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId && !g[0].locked);
   if (!grp) return;
   const urls = orderPhotoUrls(grp[0]);
   urls.splice(idx, 1);
@@ -8391,10 +8391,13 @@ function newRow(groupId, requestDate) {
   return { id:uid(), groupId:gid, requestDate:requestDate||today(), orderDate:'', deliveryDate:'', product:'', qty:'', actualQty:'', unitMode:'piece', actualUnitMode:null, note:'', isNew:false, denied:false, imageUrl:null };
 }
 
+// 同じ依頼(groupId)でも、依頼済みの行と未依頼の行は別のまとまりにする。以前は groupId だけでまとめ、先頭の行が
+// 依頼済みならまとまりごと「依頼済み」扱いにしていたため、同じ groupId に残った未依頼の空の行が発注依頼の欄に出ず、
+// しかも「未依頼の行がある」ので新しい空の行も足されず、依頼を入れる欄が無くなっていた(2026-12-19 谷町九丁目 No.46)
 function buildStoreGroups(rows) {
   const map = new Map();
   rows.forEach(r => {
-    const key = r.groupId || r.id;
+    const key = (r.groupId || r.id) + (r.locked ? '|L' : '|U');
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(r);
   });
@@ -8754,7 +8757,8 @@ function setRowUnitMode(id, mode) {
 
 /* 依頼日変更時：同グループ全行の requestDate を更新 */
 function updStoreGroup(groupId, newDate) {
-  storeRows.filter(r => (r.groupId||r.id) === groupId).forEach(r => r.requestDate = newDate);
+  // 同じ groupId の依頼済みの行は依頼日を変えない(buildStoreGroups で未依頼の行とは別に表示している)
+  storeRows.filter(r => (r.groupId||r.id) === groupId && !r.locked).forEach(r => r.requestDate = newDate);
   saveA(storeTab, storeRows);
   renderStore();
 }
