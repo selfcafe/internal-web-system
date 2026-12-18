@@ -8379,15 +8379,6 @@ function sendEveningOrderReminder() {
   return { ok: !!out.ok, todayN, oldN };
 }
 
-// 窓口の疎通確認用（2026-12-17）。発注グループに「テスト」だけを1通送る。未対応の依頼が無い日でも Bot の貼り替え・デプロイの確認ができる
-function testOrderReminderBot() {
-  const props = PropertiesService.getScriptProperties();
-  const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
-  const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    payload: JSON.stringify({ action: 'orderReminder', apiKey, text: '【テスト】未対応の発注依頼の通知の疎通確認です（返事は不要です）' }) });
-  Logger.log(res.getResponseCode() + ' ' + res.getContentText().slice(0, 200));
-}
-
 // デプロイ後、Apps Script エディタで一度だけ手動実行する（毎日20時台に sendEveningOrderReminder を動かすトリガーを作る。何度実行しても1つだけ）
 function setEveningOrderReminderTrigger() {
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'sendEveningOrderReminder').forEach(t => ScriptApp.deleteTrigger(t));
