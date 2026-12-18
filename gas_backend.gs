@@ -8533,7 +8533,7 @@ function buildBranchReorder(branchKey, periodLabel, dryRun, opts) {
   });
   const periodJa = _periodLabelJa_(periodLabel);
   const cover = _reorderCover_(periodLabel, '');
-  const subject = `${mail.subject || '発注依頼'}（${b.label}支店 ${periodJa}分${cover && cover.label ? '・' + cover.label : ''}）`;
+  const subject = `${mail.subject || '発注依頼'}（${_branchTitle_(b.label)} ${periodJa}分${cover && cover.label ? '・' + cover.label : ''}）`;
   const summary = { branch: b.label, subject, ordered: Object.keys(perStore).map(s => names[s] || s), notSubmitted: missing, held, onOrder, cover };
   if (!dryRun && missing.length && !(opts && opts.force)) return _waitBranchReorder_(branchKey, periodLabel, summary);
   // ケースのある品が「1袋（1本・1個）」の行（2026-11-09 梅田センタービルのブレンドが1袋で発注された。塩川さん「1袋で頼むことはない。
@@ -8612,7 +8612,7 @@ function buildBranchReorder(branchKey, periodLabel, dryRun, opts) {
     }
     SpreadsheetApp.flush();
     const pdf = _apexOrderPdf_(ss, sh, b.label, folder, b.headerRow);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
-    const draftBody = mail.body || `${b.label}支店 ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
+    const draftBody = mail.body || `${_branchTitle_(b.label)} ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
     existingDrafts.forEach(d => d.deleteDraft());   // 作り直すときは古い下書きを消してから（差出人を selfcafe001@gmail.com にするため更新ではなく作り直す）
     _createApexDraft_(to, b.cc || mail.cc, subject, draftBody, [pdf.blob]);
     // 発注タブに「発注済み」（検品待ち）で入れる。棚卸のたびに作り直すので、行 id を支店×月×店×商品で固定し、
@@ -8726,6 +8726,9 @@ function _b64Lines_(bytes) { return Utilities.base64Encode(bytes).replace(/.{76}
 // 発注書の宛先（2026-11-24〜）。発注書の C1 に加えて、すぐ下の C2 にも書ける（大阪東支店から「担当が休みの日に処理が遅れるので
 // 2件に送ってほしい」と依頼があった）。1つの欄にカンマ・空白・改行で区切って並べてもよい。メールアドレスの形のものだけを拾い、
 // 1件も無ければ設定(reorder_branches の to)を使う。返すのは配列で、下書きの To にはカンマでつないで入れる
+// 件名・本文の宛名用: 支店名に「支店」を付ける。「営業所」「サービスセンター」など、すでに拠点の呼び名で終わっているものには付けない（2026-12-18 弘前サービスセンター）
+function _branchTitle_(label) { const s = String(label || ''); return /(支店|営業所|サービスセンター|センター)$/.test(s) ? s : s + '支店'; }
+
 function _apexRecipientList_(text, fallback) {
   const pick = t => String(t || '').split(/[\s,、，;；]+/).map(x => x.trim()).filter(x => /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(x));
   const list = pick(text);
@@ -9040,7 +9043,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
   });
   const now = new Date();
   const md = `${now.getMonth() + 1}/${now.getDate()}`;
-  const subject = `${mail.subject || '発注依頼'}（${b.label}支店 追加 ${md}）`;
+  const subject = `${mail.subject || '発注依頼'}（${_branchTitle_(b.label)} 追加 ${md}）`;
   const to = _apexRecipientList_([values[0][2], (values[1] || [])[2]].join(' '), b.to).join(', '); // 宛先は発注書の記載が正（C1・C2）
   const result = { ok: true, branch: b.label, to, subject, lines, total, warnings, detail };
   if (dryRun) return Object.assign(result, { dryRun: true });
@@ -9065,7 +9068,7 @@ function buildAdhocApexOrder(branchKey, spec, dryRun, opts) {
   }
   SpreadsheetApp.flush();
   const pdf = _apexOrderPdf_(ss, sh, b.label, folder, b.headerRow);   // PDF にして 4.塩川/アペックス発注書 に保存（2026-10-15〜）
-  const draftBody = mail.body || `${b.label}支店 ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
+  const draftBody = mail.body || `${_branchTitle_(b.label)} ご担当者様\n\n発注書を添付いたします。ご確認のほどよろしくお願いいたします。`;
   const draftId = _createApexDraft_(to, b.cc || mail.cc, subject, draftBody, [pdf.blob]);   // 差出人は selfcafe001@gmail.com
   // 発注タブに「発注済み」（現場から見て検品待ち）で入れる。Bot からのとき（opts.rowsBySid）は依頼の行を発注済みにする
   const registered = {};
