@@ -5783,12 +5783,12 @@ async function handleOrderPhotoUpload(groupId, input) {
   input.value = '';
   if (!urls.length) return;
   // アップロード中に描画し直されることがあるので、グループは送った後に探し直す
-  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId);
+  const grp = buildStoreGroups(storeRows).filter(g => (g[0].groupId || g[0].id) === groupId).sort((a, b) => (a[0].locked ? 1 : 0) - (b[0].locked ? 1 : 0))[0]; // 写真は下書き側のグループに付ける
   if (grp) { grp[0].imageUrl = orderPhotoUrls(grp[0]).concat(urls).join(','); saveA(storeTab, storeRows); renderStore(); }
 }
 
 function removeOrderPhoto(groupId, idx) {
-  const grp = buildStoreGroups(storeRows).find(g => (g[0].groupId || g[0].id) === groupId);
+  const grp = buildStoreGroups(storeRows).filter(g => (g[0].groupId || g[0].id) === groupId).sort((a, b) => (a[0].locked ? 1 : 0) - (b[0].locked ? 1 : 0))[0]; // 写真は下書き側のグループに付ける
   if (!grp) return;
   const urls = orderPhotoUrls(grp[0]);
   urls.splice(idx, 1);
@@ -8394,7 +8394,10 @@ function newRow(groupId, requestDate) {
 function buildStoreGroups(rows) {
   const map = new Map();
   rows.forEach(r => {
-    const key = r.groupId || r.id;
+    // 依頼済み(locked)と下書きは、同じグループIDでも別のグループに分ける(2026-12-19)。先頭の行が依頼済みだと、
+    // 同じグループの空の下書き行まで履歴側に回り、発注依頼に入力欄が出なくなった(谷町九丁目。長久手・太子橋・
+    // 蒲生四丁目・心斎橋・彦根でも同じ状態のデータがあった)
+    const key = (r.groupId || r.id) + (r.locked ? '|L' : '');
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(r);
   });
@@ -8754,7 +8757,7 @@ function setRowUnitMode(id, mode) {
 
 /* 依頼日変更時：同グループ全行の requestDate を更新 */
 function updStoreGroup(groupId, newDate) {
-  storeRows.filter(r => (r.groupId||r.id) === groupId).forEach(r => r.requestDate = newDate);
+  storeRows.filter(r => (r.groupId||r.id) === groupId && !r.locked).forEach(r => r.requestDate = newDate); // 依頼済みの行の依頼日は変えない
   saveA(storeTab, storeRows);
   renderStore();
 }
