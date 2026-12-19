@@ -7322,7 +7322,19 @@ function sendAmazonOrderToBot_(storeId, items, toyo) {
     if (apexIds.length) {
       const apexRows = getOrders().filter(r => apexIds.indexOf(String(r.id)) >= 0 && !_dateStr(r.order_date) &&
         !/LINE WORKS の連絡から本部が登録/.test(String(r.note || '')));
-      if (apexRows.length) apexNote = _apexDraftForOrderRows_(storeId, apexRows) || '';
+      if (apexRows.length) {
+        // まとめた前の依頼の行も、通知の［アペックス 発注した］の対象に入れる（入れないと、まとめた発注書で発注しても前の行が新着のまま残る）
+        apexNote = _apexDraftForOrderRows_(storeId, apexRows, null, carriedRows => {
+          const have = new Set(items.map(it => String(it.id)));
+          const names = _storeNames_();
+          const extra = _withAmazonOrderNotify_({}, storeId, carriedRows.filter(r => !have.has(String(r.id))))._notify;
+          (extra ? extra.items : []).forEach(it => {
+            const row = carriedRows.find(r => String(r.id) === String(it.id));
+            if (row && row.store_id !== storeId) it.label = (names[row.store_id] || row.store_id) + ' ' + it.label;   // ほかの店の分は店名を付ける
+            items.push(it);
+          });
+        }) || '';
+      }
     }
   } catch (e) { apexNote = '【アペックス】発注メールの下書きを作れませんでした（' + e.message + '）。PC から作ってください'; }
   const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
@@ -8141,7 +8153,9 @@ function createOrderRequest(apiKey, storeId, items) {
 // その品と今回の品をまとめて1枚の発注書・1通の下書きに作り直し、前の下書き・PDF・写しは消す（2026-10-23 塩川さん）。
 // 覚えておく場所はスクリプト プロパティ APEX_BOT_DRAFT_<支店キー>（{date, draftId, pdfId, sheetId, rowIds}）。
 // onCarried(rows): まとめた前の依頼の行のうち同じ店のもの（呼び出し元が通知の［アペックス 発注した］に入れる）
-function _apexDraftForOrderRows_(storeId, rows, onCarried) {
+// onCarriedAll(rows): まとめた前の依頼の行すべて（ほかの店の分も。通知の［発注した］に入れないと、まとめた発注書で発注しても
+//   前の依頼の行が未対応のまま残る。2026-12-19 彦根: 先に来たカップMが、ブレンドと合わせた2通目の発注書で発注したのに新着のまま残った）
+function _apexDraftForOrderRows_(storeId, rows, onCarried, onCarriedAll) {
   try {
     const meta = _productMeta_();
     const apexRows = rows.filter(r => APEX_ORDER_VENDORS.indexOf((meta[r.product] || {}).vendor || '') >= 0);
@@ -8260,6 +8274,7 @@ function _apexDraftForOrderRows_(storeId, rows, onCarried) {
     props.setProperty(pk, JSON.stringify({ date: today, draftId: out.draftId, pdfId: out.pdfId, sheetId: out.sheetId, rowIds: allIds }));
     const same = carried.filter(r => r.store_id === storeId);
     if (same.length && onCarried) onCarried(same);
+    if (carried.length && onCarriedAll) { try { onCarriedAll(carried); } catch (e) { console.error('前の依頼の行を通知に足せませんでした:', e.message); } }
     const names = _storeNames_();
     // 1ケース以上の品が無い店（アペックスの最低条件。2026-10-30 御器所・桜山）は、目立つように先頭に出し、ケースに上げる候補を添える
     const NO_CASE = /^(.+) は1ケース以上の品が無い（アペックスの最低条件）$/;
