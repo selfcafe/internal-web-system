@@ -5019,7 +5019,7 @@ function renderSpace(loading) {
     + '<p style="margin:8px 0 0;font-size:12px;color:#5d6874"><span class="sp-bd r">n</span> レンタルスペース　<span class="sp-bd m">n</span> 会員限定スペース（数字は件数）</p>'
     + '<h3 style="margin:18px 0 6px;font-size:15px;border-top:1px solid #e5dfc8;padding-top:14px">' + (dd.getMonth() + 1) + '/' + dd.getDate() + '(' + dow + ') の予約</h3>'
     + (rows || '<p style="margin:0;color:#5d6874">この日の予約はありません。</p>')
-    + '<p style="margin:14px 0 0;font-size:12px;color:#5d6874;line-height:1.7">Googleカレンダーの予約から出しています。予約を押すと、お客様のお名前と利用内容が見られます。連絡先は表示されません。お名前は個人情報なので、業務以外には使わず、画面を人に見せたり写真に撮ったりしないでください。<br>予約が入ってから表示されるまで、最大15分ほどかかります' + (c.at ? '（最終更新 ' + esc(c.at) + '）' : '') + '。</p>'
+    + '<p style="margin:14px 0 0;font-size:12px;color:#5d6874;line-height:1.7">予約が入ってから表示されるまで、最大15分ほどかかります' + (c.at ? '（最終更新 ' + esc(c.at) + '）' : '') + '。</p>'
     + '</div>';
 }
 
