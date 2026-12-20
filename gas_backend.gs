@@ -2797,10 +2797,16 @@ function putSpaceReservations_(b, cur) {
     rowsOut.push(['_cals', JSON.stringify(Array.isArray(b.cals) ? b.cals.slice(0, 300) : []).slice(0, 45000), '']);
     Object.keys(b.stores || {}).forEach(id => {
       const st = b.stores[id] || {};
-      let list = Array.isArray(st.list) ? st.list.slice() : [];
-      let js = JSON.stringify({ has: true, list: list });
-      while (js.length > 45000 && list.length) { list = list.slice(Math.ceil(list.length / 10)); js = JSON.stringify({ has: true, list: list }); } // 入りきらないときは古い予約から落とす
-      rowsOut.push([id, js, '']);
+      // 1セルは50000字まで。予約が多い店は、古い順に分けて「店舗ID」「店舗ID~2」…の行に入れる(以前は古い予約から落としていて、池下・天満・渋谷神南の先月分が消えた。2026-12-20)
+      const list = Array.isArray(st.list) ? st.list : [];
+      const chunks = []; let cur = [], len = 2;
+      list.forEach(it => {
+        const l = JSON.stringify(it).length + 1;
+        if (cur.length && len + l > 40000) { chunks.push(cur); cur = []; len = 2; }
+        cur.push(it); len += l;
+      });
+      chunks.push(cur);
+      chunks.slice(0, 8).forEach((c, i) => rowsOut.push([i ? id + '~' + (i + 1) : id, JSON.stringify({ has: true, list: c }), '']));
     });
   }
   const sheet = cur.sheet;
@@ -2816,7 +2822,13 @@ function getSpaceReservations(storeId) {
   const meta = _spaceResvJson_(cur.map['_meta'], {});
   const row = storeId ? _spaceResvJson_(cur.map[String(storeId)], null) : null;
   if (!row || !row.has) return { has: false, at: meta.at || '' };
-  return { has: true, list: row.list || [], at: meta.at || '' };
+  let list = row.list || [];
+  for (let n = 2; n <= 8; n++) {
+    const more = _spaceResvJson_(cur.map[String(storeId) + '~' + n], null);
+    if (!more) break;
+    list = list.concat(more.list || []);
+  }
+  return { has: true, list: list, at: meta.at || '' };
 }
 
 function getChecksheetData(storeId) {
