@@ -492,6 +492,17 @@
     .ptab-badge { position:absolute; top:-6px; right:2px; background:#ef4444; color:white; font-size:9px; font-weight:700; padding:1px 5px; border-radius:8px; line-height:1.4; letter-spacing:.02em; min-width:22px; box-sizing:border-box; text-align:center; }
     .ptab-badge-delivery { top:11px; background:#f97316; }
     .ptab-badge-prep { background:#9ca3af; }
+    /* スペース予約タブ(2026-12-20) */
+    .sp-cd { min-height:58px; padding:4px 6px; border:1px solid #e5dfc8; border-radius:2px; background:#fff; display:flex; flex-direction:column; align-items:flex-start; gap:3px; cursor:pointer; font:inherit; color:inherit; text-align:left; }
+    .sp-cd.past { background:#fbf8ee; } .sp-cd.today { border-color:#22703d; }
+    .sp-cd.on { background:#e8f5ec; border:2px solid #22703d; padding:3px 5px; }
+    .sp-cn { font-size:12px; font-weight:600; } .sp-cd.sun .sp-cn { color:#c0392b; } .sp-cd.sat .sp-cn { color:#2c6fb5; }
+    .sp-bd { display:inline-block; min-width:1.6em; padding:0 6px; border-radius:9px; font-size:11px; font-weight:700; text-align:center; color:#fff; }
+    .sp-bd.r { background:#7b5ea7; } .sp-bd.m { background:#c0392b; }
+    .sp-rb { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:8px 6px; width:100%; min-height:44px; box-sizing:border-box; border:0; background:transparent; font:inherit; color:inherit; text-align:left; cursor:pointer; }
+    .sp-rb:hover { background:#f4f5f7; }
+    .sp-ct { padding:4px 12px; font-size:16px; border:1px solid #e5dfc8; background:#fff; border-radius:2px; color:#1d2329; cursor:pointer; font-family:inherit; }
+    @media (max-width:600px) { .sp-cd { min-height:48px; padding:3px 3px; } .sp-cd.on { padding:2px 2px; } }
     .partner-tab-content { display:none; }
     .partner-tab-content.active { display:block; }
     .partner-coming-soon { padding:60px 20px; text-align:center; color:#aaa; }
@@ -735,6 +746,8 @@
     <button class="partner-tab active" id="ptab-order"     onclick="switchPartnerTab('order')">発注<span id="ptab-order-badge" class="ptab-badge" style="display:none">NEW</span><span id="ptab-delivery-badge" class="ptab-badge ptab-badge-delivery" style="display:none">納品</span></button>
     <button class="partner-tab"        id="ptab-lost"      onclick="switchPartnerTab('lost')">忘れ物</button>
     <button class="partner-tab"        id="ptab-checklist" onclick="switchPartnerTab('checklist')">チェック<br class="sp-only">シート</button>
+    <!-- スペース(レンタル・会員限定)のある店だけ出る(updatePartnerSpaceTab)。NEWマークは付けない(2026-12-20、ユーザー指示) -->
+    <button class="partner-tab"        id="ptab-space" style="display:none" onclick="switchPartnerTab('space')">スペース<br class="sp-only">予約</button>
     <button class="partner-tab"        id="ptab-bugreport" onclick="switchPartnerTab('bugreport')">バグ報告</button>
     <!-- 一番後ろに配置(2026-09-19、ユーザー指示)。「準備中」の札は11/1の全店ポータル化で外した(2026-10-29、ユーザー指示) -->
     <button class="partner-tab"        id="ptab-inventory" onclick="switchPartnerTab('inventory')">棚卸表</button>
@@ -909,6 +922,11 @@
       <div id="lost-image-preview" style="display:none;flex-wrap:wrap;gap:8px;margin-bottom:10px"></div>
       <div id="lost-items-list"></div>
     </div>
+  </div>
+
+  <!-- スペース予約タブ(レンタルスペース・会員限定スペース。Googleカレンダーの予約から。renderSpace) -->
+  <div id="partner-tab-space" class="partner-tab-content">
+    <div id="space-body"></div>
   </div>
 
   <!-- バグ報告・修正依頼掲示板タブ -->
@@ -1406,6 +1424,7 @@ async function _loadSettings(scope, prefetched) {
       updatePartnerAttendanceTabVisibility();
       updatePartnerMachinePhotoTabVisibility();
       updatePartnerOrderTabVisibility();
+      updatePartnerSpaceTab();
       _showSettingsSyncBanner();
       return false;
     }
@@ -1482,6 +1501,7 @@ async function _loadSettings(scope, prefetched) {
     updatePartnerAttendanceTabVisibility();
     updatePartnerMachinePhotoTabVisibility();
     updatePartnerOrderTabVisibility();
+    updatePartnerSpaceTab();
     return true;
   } catch(e) { console.error('settings load error:', e); return false; }
 }
@@ -4864,10 +4884,15 @@ async function switchPartnerTab(tab) {
   // チェックシートから別のタブへ移る時は、押し忘れの未保存分をここで送っておく
   if (partnerTabCurrent === 'checklist' && tab !== 'checklist') { saveChecksheetNow(); checksheetEditDay = null; }
   partnerTabCurrent = tab;
-  ['order','inventory','checklist','lost','attendance','bugreport'].forEach(t => {
+  ['order','inventory','checklist','lost','attendance','bugreport','space'].forEach(t => {
     document.getElementById('ptab-'+t)?.classList.toggle('active', t===tab);
     document.getElementById('partner-tab-'+t)?.classList.toggle('active', t===tab);
   });
+  if (tab === 'space') {
+    renderSpace(true);
+    await loadSpaceReservations(storeTab);
+    renderSpace();
+  }
   if (tab === 'bugreport') {
     renderBugReports(true);
     await loadBugReportsFromDb(storeTab);
@@ -4912,6 +4937,90 @@ async function switchPartnerTab(tab) {
     renderLeaveRequests();
     renderLeaveTally();
   }
+}
+
+/* ===== スペース予約(2026-12-20〜。レンタルスペース=スペースマーケット、会員限定スペース) =====
+   予約はWDPのGAS(FC-portal-siteのresv-gas)がGoogleカレンダーから読み、メール・電話・予約URL・「ご利用案内」以降を除いて
+   15分ごとにGASのシート space_resv へ送る。ここは getSpaceReservations で自分の店の分だけ読んで出す。
+   スペースのある店だけタブが出る(has)。会員限定スペースだけの店で期間内に予約が1件も無いと出ない(既知) */
+const SPACE_CACHE = {};
+let _spaceMonth = null, _spaceDay = null, _spaceClosed = {};
+async function loadSpaceReservations(storeId) {
+  try {
+    const r = await gasGet('getSpaceReservations', { storeId });
+    if (r && !r.error) SPACE_CACHE[storeId] = { has: !!r.has, list: r.list || [], at: r.at || '', loaded: true };
+    else if (!SPACE_CACHE[storeId]) SPACE_CACHE[storeId] = { has: false, list: [], at: '', loaded: false, error: true };
+  } catch (e) {
+    console.error('loadSpaceReservations error:', e);
+    if (!SPACE_CACHE[storeId]) SPACE_CACHE[storeId] = { has: false, list: [], at: '', loaded: false, error: true };
+  }
+}
+async function updatePartnerSpaceTab() {
+  const sid = storeTab, btn = document.getElementById('ptab-space');
+  if (!btn || !sid) return;
+  if (!SPACE_CACHE[sid] || !SPACE_CACHE[sid].loaded) { btn.style.display = 'none'; await loadSpaceReservations(sid); }
+  if (sid !== storeTab) return; // 読み込み中に店が変わった
+  const has = !!(SPACE_CACHE[sid] && SPACE_CACHE[sid].has);
+  btn.style.display = has ? '' : 'none';
+  if (!has && partnerTabCurrent === 'space') switchPartnerTab('order');
+}
+function spaceYmd_(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function spacePick(d) { _spaceDay = d; _spaceClosed = {}; renderSpace(); }
+function spaceMonthMove(n) {
+  const [y, m] = _spaceMonth.split('-').map(Number), t = new Date(y, m - 1 + n, 1);
+  _spaceMonth = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0');
+  _spaceDay = null; _spaceClosed = {}; renderSpace();
+}
+function spaceToggle(i) { if (_spaceClosed[i]) delete _spaceClosed[i]; else _spaceClosed[i] = true; renderSpace(); }
+function renderSpace(loading) {
+  const el = document.getElementById('space-body'); if (!el) return;
+  const c = SPACE_CACHE[storeTab];
+  if (loading && !(c && c.loaded)) { el.innerHTML = '<div style="color:#aaa;font-size:13px;padding:10px 0">読み込み中…</div>'; return; }
+  if (!c || !c.loaded) { el.innerHTML = '<div style="color:#b45309;font-size:13px;padding:10px 0">予約を読み込めませんでした。少し待ってから、もう一度このタブを開いてください。</div>'; return; }
+  const today = spaceYmd_(new Date());
+  if (!_spaceMonth) _spaceMonth = today.slice(0, 7);
+  if (!_spaceDay || _spaceDay.slice(0, 7) !== _spaceMonth) _spaceDay = _spaceMonth === today.slice(0, 7) ? today : _spaceMonth + '-01';
+  const [y, m] = _spaceMonth.split('-').map(Number);
+  const byDay = {};
+  (c.list || []).forEach((x, i) => { x._i = i; (byDay[x.d] = byDay[x.d] || []).push(x); });
+  const first = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate();
+  let cells = '';
+  for (let b = 0; b < first; b++) cells += '<div></div>';
+  for (let d = 1; d <= days; d++) {
+    const key = _spaceMonth + '-' + String(d).padStart(2, '0'), l = byDay[key] || [], w = (first + d - 1) % 7;
+    const nR = l.filter(x => x.k !== '会員限定スペース').length, nM = l.length - nR;
+    cells += '<button type="button" class="sp-cd ' + [key === today ? 'today' : '', key < today ? 'past' : '', key === _spaceDay ? 'on' : '', w === 0 ? 'sun' : w === 6 ? 'sat' : ''].join(' ') + '" onclick="spacePick(\'' + key + '\')" aria-label="' + m + '月' + d + '日 ' + l.length + '件">'
+      + '<span class="sp-cn">' + d + '</span>' + (nR ? '<span class="sp-bd r">' + nR + '</span>' : '') + (nM ? '<span class="sp-bd m">' + nM + '</span>' : '') + '</button>';
+  }
+  const dd = new Date(_spaceDay.replace(/-/g, '/')), dow = ['日', '月', '火', '水', '木', '金', '土'][dd.getDay()];
+  const rows = (byDay[_spaceDay] || []).map(x => {
+    const mem = x.k === '会員限定スペース', open = !_spaceClosed[x._i];
+    const time = mem ? esc(x.s) + ' 〜' : esc(x.s) + '〜' + esc(x.e);
+    const sub = [x.room, x.people, mem ? 'チェックイン' : ''].filter(Boolean).map(esc).join('・');
+    const lines = String(x.detail || '').split('\n').filter(Boolean).map(ln => {
+      const mm = ln.match(/^\[([^\]]+)\]\s*(.*)$/);
+      return mm ? '<div><b style="color:#5d6874;font-weight:600;margin-right:6px">[' + esc(mm[1]) + ']</b>' + esc(mm[2]) + '</div>' : '<div>' + esc(ln) + '</div>';
+    }).join('');
+    return '<div style="border-bottom:1px solid #e5dfc8;background:' + (open ? '#f4f5f7' : 'transparent') + '">'
+      + '<button type="button" class="sp-rb" onclick="spaceToggle(' + x._i + ')" aria-expanded="' + open + '">'
+      + '<span style="font-variant-numeric:tabular-nums;font-weight:700">' + time + '</span>'
+      + '<span class="sp-bd ' + (mem ? 'm' : 'r') + '" style="padding:1px 8px;font-size:12px">' + (mem ? '会員限定スペース' : 'レンタルスペース') + '</span>'
+      + '<span style="color:#5d6874">' + sub + '</span>'
+      + '<span style="margin-left:auto;font-size:12px;color:#22703d;font-weight:700;white-space:nowrap">' + (open ? '閉じる ▴' : '詳細 ▾') + '</span></button>'
+      + (open ? '<div style="padding:2px 12px 14px;line-height:1.8"><div style="font-weight:700;margin-bottom:4px;overflow-wrap:anywhere">' + esc(x.name || '') + (x.name ? ' 様' : '') + '</div>' + lines + '</div>' : '')
+      + '</div>';
+  }).join('');
+  el.innerHTML = '<div style="background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);padding:16px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><h2 style="margin:0;font-size:16px">' + m + '月のスペースの予約</h2>'
+    + '<div style="display:flex;gap:6px"><button type="button" class="sp-ct" aria-label="前の月" onclick="spaceMonthMove(-1)">‹</button><button type="button" class="sp-ct" aria-label="次の月" onclick="spaceMonthMove(1)">›</button></div></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px">'
+    + ['日', '月', '火', '水', '木', '金', '土'].map((w, i) => '<div style="text-align:center;font-size:12px;color:' + (i === 0 ? '#c0392b' : i === 6 ? '#2c6fb5' : '#5d6874') + '">' + w + '</div>').join('')
+    + cells + '</div>'
+    + '<p style="margin:8px 0 0;font-size:12px;color:#5d6874"><span class="sp-bd r">n</span> レンタルスペース　<span class="sp-bd m">n</span> 会員限定スペース（数字は件数）</p>'
+    + '<h3 style="margin:18px 0 6px;font-size:15px;border-top:1px solid #e5dfc8;padding-top:14px">' + (dd.getMonth() + 1) + '/' + dd.getDate() + '(' + dow + ') の予約</h3>'
+    + (rows || '<p style="margin:0;color:#5d6874">この日の予約はありません。</p>')
+    + '<p style="margin:14px 0 0;font-size:12px;color:#5d6874;line-height:1.7">Googleカレンダーの予約から出しています。予約を押すと、お客様のお名前と利用内容が見られます。連絡先は表示されません。お名前は個人情報なので、業務以外には使わず、画面を人に見せたり写真に撮ったりしないでください。<br>予約が入ってから表示されるまで、最大15分ほどかかります' + (c.at ? '（最終更新 ' + esc(c.at) + '）' : '') + '。</p>'
+    + '</div>';
 }
 
 /* ===== 業務開始（試験導入） ===== */
@@ -8056,6 +8165,7 @@ async function showPage(p) {
       updatePartnerAttendanceTabVisibility();
     updatePartnerMachinePhotoTabVisibility();
     updatePartnerOrderTabVisibility();
+    updatePartnerSpaceTab();
     }
     const navSearch = document.getElementById('store-nav-search');
     if (navSearch) navSearch.style.display = 'none';

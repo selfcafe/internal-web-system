@@ -466,6 +466,7 @@ const AUTH_STORE_ACTIONS = [
   'recordInventoryTransfer', 'cancelInventoryTransfer', 'sendInventoryTransfer', 'receiveInventoryTransfer', 'cancelSentInventoryTransfer', 'getIncomingTransfers', 'getMeterReadings', 'saveMeterReading', 'getMeterReportInfo',
   'getPricePhotoStatus', 'savePricePhotos', 'setStoreMachineCount',
   'getSteraStockCheck', 'saveSteraStockCount',
+  'getSpaceReservations',
 ];
 // 店舗の通行証なら店舗を問わず呼べるもの(IDで指す削除・画像保存など。getOrdersは自分の範囲の行だけ返す)
 const AUTH_ANY_ACTIONS = ['getOrders', 'getSteraProductGroups', 'getBugReportThread', 'saveOrderImage',
@@ -708,6 +709,7 @@ function doGet(e) {
     else if (a === 'setAuthEnforce')    result = setAuthEnforce(e.parameter.on);
     else if (a === 'getLostItems')      result = getLostItems(e.parameter.month, e.parameter.storeId);
     else if (a === 'getChecksheetData') result = getChecksheetData(e.parameter.storeId);
+    else if (a === 'getSpaceReservations') result = getSpaceReservations(e.parameter.storeId);
     else if (a === 'getProductUsage')   result = getProductUsage(e.parameter.days);
     else if (a === 'getProductLedgerInfo') result = getProductLedgerInfo();
     else if (a === 'previewProductLedger') result = previewProductLedger();
@@ -845,6 +847,8 @@ function doPost(e) {
   let _pre = null;
   try { _pre = JSON.parse(e.postData.contents); } catch (_) {}
   if (_pre && _pre.action === 'login') return json(authLogin(_pre.password));
+  // スペース予約(WDPのGASから15分ごとに届く)は、合言葉を確かめて、他の保存を待たずに処理する
+  if (_pre && (_pre.action === 'putSpaceReservations' || _pre.action === 'spaceResvStores')) return json(_spaceResvRoutePost_(_pre));
   // 業務委託契約書の電子締結は全体のロックを取らずに処理する(PDFづくりで他の店の保存を待たせない)
   const _contractResult = _contractRoutePost_(_pre);
   if (_contractResult) return json(_contractResult);
@@ -2751,6 +2755,70 @@ function _checksheetDataRowsCached_() {
 function _invalidateChecksheetDataCache_() {
   try { CacheService.getScriptCache().remove(CHECKSHEET_DATA_CACHE_KEY); } catch (e) {}
 }
+// ----------------------------------------------------------------
+// スペース予約(レンタルスペース・会員限定スペース)の表示(2026-12-20)
+// WDPのGAS(FC-portal-siteのresv-gas)がGoogleカレンダーを読み、メール・電話・予約URL・「ご利用案内」以降を除いたものを
+// 15分ごとにここへ送る。シート space_resv: 1行目=見出し、_key=合言葉(JSON文字列)、_meta={at}、_cals=照らし合わせた
+// カレンダー名と件数(確認用)、あとは店舗IDごとに {has:true, list:[…]}。予約のある店・スペースのある店だけ行がある(=タブを出す店)
+// ----------------------------------------------------------------
+const SHEET_SPACE_RESV = 'space_resv';
+function _spaceResvRead_() {
+  const sheet = getSheet(SHEET_SPACE_RESV);
+  ensureHeaders(sheet, ['store_id', 'json', 'updated']);
+  const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues() : [];
+  const map = {};
+  rows.forEach(r => { if (r[0]) map[String(r[0])] = r[1]; });
+  return { sheet: sheet, map: map };
+}
+function _spaceResvJson_(v, fallback) { try { return JSON.parse(String(v)); } catch (e) { return fallback; } }
+function _spaceResvRoutePost_(b) {
+  try {
+    const cur = _spaceResvRead_();
+    const key = _spaceResvJson_(cur.map['_key'], '');
+    if (!key || typeof b.key !== 'string' || b.key.length !== String(key).length) return { error: '合言葉が違います' };
+    let diff = 0;
+    for (let i = 0; i < b.key.length; i++) diff |= b.key.charCodeAt(i) ^ String(key).charCodeAt(i);
+    if (diff) return { error: '合言葉が違います' };
+    if (b.action === 'spaceResvStores') return { ok: true, stores: _storeNames_() };
+    return putSpaceReservations_(b, cur);
+  } catch (e) {
+    console.error('spaceResv: ' + e);
+    return { error: String(e && e.message || e) };
+  }
+}
+function putSpaceReservations_(b, cur) {
+  const now = new Date();
+  const meta = { at: String(b.at || Utilities.formatDate(now, 'Asia/Tokyo', 'M/d HH:mm')) };
+  const rowsOut = [['_key', cur.map['_key'], ''], ['_meta', JSON.stringify(meta), '']];
+  if (b.touch) {
+    // 内容は変わっていない。「最終更新」だけ進める
+    Object.keys(cur.map).forEach(k => { if (k !== '_key' && k !== '_meta') rowsOut.push([k, cur.map[k], '']); });
+  } else {
+    rowsOut.push(['_cals', JSON.stringify(Array.isArray(b.cals) ? b.cals.slice(0, 300) : []).slice(0, 45000), '']);
+    Object.keys(b.stores || {}).forEach(id => {
+      const st = b.stores[id] || {};
+      let list = Array.isArray(st.list) ? st.list.slice() : [];
+      let js = JSON.stringify({ has: true, list: list });
+      while (js.length > 45000 && list.length) { list = list.slice(Math.ceil(list.length / 10)); js = JSON.stringify({ has: true, list: list }); } // 入りきらないときは古い予約から落とす
+      rowsOut.push([id, js, '']);
+    });
+  }
+  const sheet = cur.sheet;
+  const needRows = rowsOut.length + 1;
+  const lastRow = sheet.getLastRow();
+  sheet.getRange(2, 1, rowsOut.length, 3).setNumberFormat('@').setValues(rowsOut.map(r => [r[0], r[1], Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm')]));
+  if (lastRow >= needRows) sheet.getRange(needRows + 1, 1, lastRow - needRows + 1, 3).clearContent();
+  return { ok: true, stores: rowsOut.length - (b.touch ? 2 : 3) };
+}
+// パートナー画面から(店舗の通行証の範囲だけ)。行が無い店は has:false(=「スペース予約」タブを出さない)
+function getSpaceReservations(storeId) {
+  const cur = _spaceResvRead_();
+  const meta = _spaceResvJson_(cur.map['_meta'], {});
+  const row = storeId ? _spaceResvJson_(cur.map[String(storeId)], null) : null;
+  if (!row || !row.has) return { has: false, at: meta.at || '' };
+  return { has: true, list: row.list || [], at: meta.at || '' };
+}
+
 function getChecksheetData(storeId) {
   let rows = _checksheetDataRowsCached_();
   if (storeId) rows = rows.filter(r => String(r.store_id) === String(storeId));
