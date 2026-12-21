@@ -2779,7 +2779,11 @@ function _spaceResvRoutePost_(b) {
     let diff = 0;
     for (let i = 0; i < b.key.length; i++) diff |= b.key.charCodeAt(i) ^ String(key).charCodeAt(i);
     if (diff) return { error: '合言葉が違います' };
-    if (b.action === 'spaceResvStores') return { ok: true, stores: _storeNames_() };
+    if (b.action === 'spaceResvStores') { // FC店は別のFCポータルで見られるので、スペース予約の対象から外す(2026-12-21 ユーザー指示)
+      const all = _storeNames_(), out = {};
+      Object.keys(all).forEach(id => { if (!_isFcStore_(id)) out[id] = all[id]; });
+      return { ok: true, stores: out };
+    }
     return putSpaceReservations_(b, cur);
   } catch (e) {
     console.error('spaceResv: ' + e);
@@ -2792,10 +2796,11 @@ function putSpaceReservations_(b, cur) {
   const rowsOut = [['_key', cur.map['_key'], ''], ['_meta', JSON.stringify(meta), '']];
   if (b.touch) {
     // 内容は変わっていない。「最終更新」だけ進める
-    Object.keys(cur.map).forEach(k => { if (k !== '_key' && k !== '_meta') rowsOut.push([k, cur.map[k], '']); });
+    Object.keys(cur.map).forEach(k => { if (k !== '_key' && k !== '_meta' && !_isFcStore_(k.split('~')[0])) rowsOut.push([k, cur.map[k], '']); });
   } else {
     rowsOut.push(['_cals', JSON.stringify(Array.isArray(b.cals) ? b.cals.slice(0, 300) : []).slice(0, 45000), '']);
     Object.keys(b.stores || {}).forEach(id => {
+      if (_isFcStore_(id)) return; // FC店は対象外
       const st = b.stores[id] || {};
       // 1セルは50000字まで。予約が多い店は、古い順に分けて「店舗ID」「店舗ID~2」…の行に入れる(以前は古い予約から落としていて、池下・天満・渋谷神南の先月分が消えた。2026-12-20)
       const list = Array.isArray(st.list) ? st.list : [];
@@ -2839,7 +2844,7 @@ function _spaceUnmatchedNotify_(cals) {
 function getSpaceReservations(storeId) {
   const cur = _spaceResvRead_();
   const meta = _spaceResvJson_(cur.map['_meta'], {});
-  const row = storeId ? _spaceResvJson_(cur.map[String(storeId)], null) : null;
+  const row = storeId && !_isFcStore_(storeId) ? _spaceResvJson_(cur.map[String(storeId)], null) : null;
   if (!row || !row.has) return { has: false, at: meta.at || '' };
   let list = row.list || [];
   for (let n = 2; n <= 8; n++) {
