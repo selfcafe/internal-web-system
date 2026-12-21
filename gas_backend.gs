@@ -2814,7 +2814,26 @@ function putSpaceReservations_(b, cur) {
   const lastRow = sheet.getLastRow();
   sheet.getRange(2, 1, rowsOut.length, 3).setNumberFormat('@').setValues(rowsOut.map(r => [r[0], r[1], Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm')]));
   if (lastRow >= needRows) sheet.getRange(needRows + 1, 1, lastRow - needRows + 1, 3).clearContent();
+  if (!b.touch) { try { _spaceUnmatchedNotify_(b.cals); } catch (e) { console.error('spaceUnmatchedNotify: ' + e); } }
   return { ok: true, stores: rowsOut.length - (b.touch ? 2 : 3) };
+}
+// 予定が入っているのに、どの店にも結び付かなかったカレンダーが新しく現れたら、バグ報告Botで管理者へ知らせる(2026-12-21)。
+// 新店のカレンダー名が店名と違う書き方のとき、スペース予約タブが出ないまま気づかれないのを防ぐ。名前と件数だけを送る(予約者の情報は無い)。
+// 同じ名前は1回だけ(スクリプトプロパティ SPACE_UNM_SEEN)。初回は今ある分を記録するだけで送らない。メイン・日本の祝日・南柏(関東ニッカ)は対象外
+function _spaceUnmatchedNotify_(cals) {
+  const list = (Array.isArray(cals) ? cals : []).filter(c => c && c.unm > 0 && !/^(メイン|日本の祝日)$|南柏/.test(String(c.name || '')));
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty('SPACE_UNM_SEEN');
+  const names = list.map(c => String(c.name));
+  if (raw === null) { props.setProperty('SPACE_UNM_SEEN', JSON.stringify(names)); return; }
+  let seen = []; try { seen = JSON.parse(raw) || []; } catch (e) {}
+  const fresh = list.filter(c => seen.indexOf(String(c.name)) < 0);
+  if (!fresh.length) return;
+  props.setProperty('SPACE_UNM_SEEN', JSON.stringify(seen.concat(fresh.map(c => String(c.name))).slice(-300)));
+  const msg = '【スペース予約】予定が入っているのに、どの店にも結び付いていないカレンダーがあります。\n'
+    + fresh.slice(0, 15).map(c => '・' + String(c.name).slice(0, 40) + '（' + c.unm + '件）').join('\n')
+    + '\nカレンダー名が、ポータルの店名と違う書き方かもしれません。店を教えてもらえれば紐付けを足します。';
+  _bugReportAdminUserIds_().forEach(uid => sendBugReportBotNotification_(msg, uid));
 }
 // パートナー画面から(店舗の通行証の範囲だけ)。行が無い店は has:false(=「スペース予約」タブを出さない)
 function getSpaceReservations(storeId) {
