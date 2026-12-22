@@ -3266,11 +3266,11 @@ const CHECKSHEET_ITEMS = [
   { id:'s_trashbag',     category:'cleaning', type:'qty',   name:'ゴミ出し（可燃・不燃・資源／45L袋 目安月40個）' },
   { id:'s_styrofoam',    category:'cleaning', type:'check', name:'発泡スチロールなど その他ゴミ' },
   // セミオペ店舗だけ、月末の最後の5日間に出す(2026-12-22)。onlyOperation=その運用方式の店だけ、
-  // lastDays=月末からN日間だけ(当日入力の画面のみ。履歴の表には常に出す)、red=赤文字で目立たせる、
+  // onlyMachine=その機械(machine_defsのkey)を設置した店だけ(未登録の店には出さない)、lastDays=月末からN日間だけ(当日入力の画面のみ。履歴の表には常に出す)、red=赤文字で目立たせる、
   // pinTop=カテゴリの一番上に出す
-  { id:'s_monthend_close', category:'cleaning', type:'check', name:'月末処理の締めボタンを押しましたか？',
+  { id:'s_monthend_close', category:'ccmrczyss1', type:'check', name:'月末処理の締めボタンを押しましたか？',
     note:'売上データはボタンを押すたびに上書きされます。月末に忘れる不安があれば数日前から押していても構いません。',
-    onlyOperation:'semi', lastDays:5, red:true, pinTop:true },
+    onlyOperation:'semi', onlyMachine:'jcc', lastDays:5, red:true, pinTop:true },
 ];
 const DEFAULT_CHECKSHEET_CATEGORIES = [
   { key:'100rs_clean', label:'100RS清掃' },
@@ -3315,7 +3315,7 @@ function loadChecksheetItemSettings() {
   // 運用方式・期間を限定した項目は、保存済みの古い値ではなく最新の定義(文言・条件)を使う
   defaults.filter(d => d.onlyOperation).forEach(d => {
     const cur = CHECKSHEET_ITEMS.find(i => i.id === d.id);
-    if (cur) ['name', 'note', 'onlyOperation', 'lastDays', 'red', 'pinTop'].forEach(k => { cur[k] = d[k]; });
+    if (cur) ['name', 'category', 'note', 'onlyOperation', 'onlyMachine', 'lastDays', 'red', 'pinTop'].forEach(k => { cur[k] = d[k]; });
   });
 }
 function saveChecksheetItemSetting(id, field, value) {
@@ -3739,6 +3739,7 @@ function getAvailableChecksheetItems(storeId) {
   items = items.filter(it => !isChecksheetCategoryOtherMachine(storeId, it.category));
   // 運用方式を限定した項目(セミオペ店舗だけ、など)
   items = items.filter(it => !it.onlyOperation || getStoreOperationType(storeId) === it.onlyOperation);
+  items = items.filter(it => !it.onlyMachine || (getStoreMachines(storeId) || []).includes(it.onlyMachine));
   return items;
 }
 // 月末からlastDays日間だけ出す項目か判定する。dKeyは営業日('YYYY-MM-DD')。lastDaysの無い項目は常にtrue
