@@ -73,8 +73,14 @@
       return out;
     },
     daily(cfg, readings) {
-      const buttons = this.buttonsOf(cfg), byDate = {}, last = {};
-      (readings || []).forEach(r => { if (r && r.date && r.count !== null && r.count !== undefined) (byDate[r.date] = byDate[r.date] || {})[r.machine + '_' + r.slot] = Number(r.count); });
+      // 金額は記録したときの値段(記録の price)で出す。設定の金種を変えても過去の金額が変わらないように(No.50)
+      const buttons = this.buttonsOf(cfg), byDate = {}, priceAt = {}, last = {};
+      (readings || []).forEach(r => {
+        if (!(r && r.date && r.count !== null && r.count !== undefined)) return;
+        const k = r.machine + '_' + r.slot;
+        (byDate[r.date] = byDate[r.date] || {})[k] = Number(r.count);
+        if (Number(r.price) > 0) (priceAt[r.date] = priceAt[r.date] || {})[k] = Number(r.price);
+      });
       return Object.keys(byDate).sort().map(date => {
         const counts = byDate[date], cups = {}, warn = [];
         let cupsTotal = 0, yenTotal = 0;
@@ -85,7 +91,7 @@
             const d = c - last[b.key].count;
             cups[b.key] = d;
             if (d < 0) warn.push(`${b.label} ${b.price}円 が前回(${md(last[b.key].date)})より小さい`);
-            else { cupsTotal += d; yenTotal += d * b.price; }
+            else { cupsTotal += d; yenTotal += d * ((priceAt[date] || {})[b.key] || b.price); }
           }
           last[b.key] = { count: c, date };
         });
