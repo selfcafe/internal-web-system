@@ -3265,6 +3265,11 @@ const CHECKSHEET_ITEMS = [
   { id:'s_trashcheck',   category:'cleaning', type:'check', name:'ゴミ箱確認・回収' },
   { id:'s_trashbag',     category:'cleaning', type:'qty',   name:'ゴミ出し（可燃・不燃・資源／45L袋 目安月40個）' },
   { id:'s_styrofoam',    category:'cleaning', type:'check', name:'発泡スチロールなど その他ゴミ' },
+  // セミオペ店舗だけ、月末の最後の5日間に出す(2026-12-22)。onlyOperation=その運用方式の店だけ、
+  // lastDays=月末からN日間だけ(当日入力の画面のみ。履歴の表には常に出す)、red=赤文字で目立たせる
+  { id:'s_monthend_close', category:'cleaning', type:'check', name:'月末処理の締めボタンを押しましたか？',
+    note:'売上データはボタンを押すたびに上書きされます。月末に押す自信が無ければ、その前に押していても構いません。',
+    onlyOperation:'semi', lastDays:5, red:true },
 ];
 const DEFAULT_CHECKSHEET_CATEGORIES = [
   { key:'100rs_clean', label:'100RS清掃' },
@@ -3726,7 +3731,16 @@ function getAvailableChecksheetItems(storeId) {
   if (getStoreOperationType(storeId) === 'full') items = items.filter(it => it.category !== '100rs_clean');
   // その店舗の機械ではないマシン清掃は出さない
   items = items.filter(it => !isChecksheetCategoryOtherMachine(storeId, it.category));
+  // 運用方式を限定した項目(セミオペ店舗だけ、など)
+  items = items.filter(it => !it.onlyOperation || getStoreOperationType(storeId) === it.onlyOperation);
   return items;
+}
+// 月末からlastDays日間だけ出す項目か判定する。dKeyは営業日('YYYY-MM-DD')。lastDaysの無い項目は常にtrue
+function checksheetItemInWindow(it, dKey) {
+  if (!it.lastDays) return true;
+  const [y, m, d] = dKey.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return d >= lastDay - it.lastDays + 1;
 }
 
 /* ===== 業務開始（試験導入・店舗ごとON/OFF） ===== */
@@ -4591,10 +4605,12 @@ function _checksheetProductColumns() {
 }
 // 表を「デイリーカウント」「清掃・点検」の2大分類＋その下のベンダー/カテゴリ別サブグループで構成する
 function _checksheetColumnGroups(storeId) {
-  const items = getAvailableChecksheetItems(storeId);
+  // 当日入力の画面だけ、月末限定の項目をその期間以外は隠す(履歴の表には常に出す)
+  const winKey = checksheetActiveView === 'today' ? (checksheetEditDay || checksheetToday()) : null;
+  const items = getAvailableChecksheetItems(storeId).filter(it => !winKey || checksheetItemInWindow(it, winKey));
   const taskGroups = CHECKSHEET_CATEGORIES.map(c => ({
     key: c.key, label: c.label,
-    cols: items.filter(it => it.category === c.key).map(it => ({ id:it.id, type:it.type, name:it.name })),
+    cols: items.filter(it => it.category === c.key).map(it => ({ id:it.id, type:it.type, name:it.name, red:!!it.red, note:it.note || '' })),
   })).filter(c => c.cols.length);
   return [
     { key:'daily_count', label:'デイリーカウント', subgroups: _checksheetProductColumns() },
@@ -4759,7 +4775,9 @@ function renderChecksheetTodayForm(wrap, subgroups) {
         const remainNote = remain !== null
           ? `<br><small id="cs-remain-${col.id}" style="color:#22703d;font-weight:600">残り在庫：${esc(remain)}個</small>`
           : '';
-        return `<div class="checksheet-today-row"><span>${esc(col.name)}${remainNote}</span>${input}</div>`;
+        const nameStyle = col.red ? ' style="color:#dc2626;font-weight:700"' : '';
+        const noteHtml = col.note ? `<br><small style="color:${col.red ? '#dc2626' : '#888'};font-weight:${col.red ? 600 : 400}">${esc(col.note)}</small>` : '';
+        return `<div class="checksheet-today-row"><span${nameStyle}>${esc(col.name)}${noteHtml}${remainNote}</span>${input}</div>`;
       }).join('')}
     </div>`).join('');
 
