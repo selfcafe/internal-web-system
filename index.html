@@ -3269,7 +3269,7 @@ const CHECKSHEET_ITEMS = [
   // onlyMachine=その機械(machine_defsのkey)を設置した店だけ(未登録の店には出さない)、lastDays=月末からN日間だけ(当日入力の画面のみ。履歴の表には常に出す)、red=赤文字で目立たせる、
   // pinTop=カテゴリの一番上に出す
   { id:'s_monthend_close', category:'ccmrczyss1', type:'check', name:'月末処理の締めボタンを押しましたか？',
-    note:'売上データはボタンを押すたびに上書きされます。月末に忘れる不安があれば数日前から押していても構いません。',
+    note:'最終日に押してください。何回押しても上書きされるだけなので、忘れそうなら数日前から押しておいて大丈夫です。',
     onlyOperation:'semi', onlyMachine:'jcc', lastDays:5, red:true, pinTop:true },
 ];
 const DEFAULT_CHECKSHEET_CATEGORIES = [
