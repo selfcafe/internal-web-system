@@ -16,7 +16,7 @@ gas_backend.gs
      ② 手動clasp(緊急時のフォールバック) — 下記2章参照
 
 scripts/*.py (import_stera_daily_sales.py / poll_stera_realtime_sales.py / watchdog_portal_health.py等)
-  → 以前はWindowsタスクスケジューラで80000785 PC(前任者PC)上で実行していた。
+  → 以前はWindowsタスクスケジューラで80000785 PC(前任者PC。現オーナーの作業PCで、後任者から見た呼び名)上で実行していた。
     2026-10-12に全タスクを無効化し、PCに依存する処理は無い(ステラ取込みは7.4、死活監視は1章「権限の固定」)
   → .github/workflows/stera-daily-import.yml(self-hosted runner、手動再実行用に残置。80000785のrunnerも2026-10-12に停止)
 ```
@@ -60,10 +60,10 @@ Web Appは`executeAs: USER_DEPLOYING`なので、本番の権限が1つでも増
 
 ### 手動clasp(緊急時のフォールバック)
 ```
-clasp push -f --user selfcafe   # gas-clasp的な作業フォルダで、実IDに置換済みのgas_backend.jsを配置してから
-clasp deploy -i <CLASP_DEPLOYMENT_ID> --user selfcafe
+clasp push -f --user default   # gas-clasp的な作業フォルダで、実IDに置換済みのgas_backend.jsを配置してから
+clasp deploy -i <CLASP_DEPLOYMENT_ID> --user default
 ```
-**このPCの`~/.clasprc.json`には`tokens.selfcafe`という名前付きプロファイルで`selfcafe001@gmail.com`の認証情報が入っている。** clasp v3.3.0系で作成した認証情報のため、他のPC/CI環境でも**同じv3.3.0系**のclaspを使わないと`.clasprc.json`形式の非互換で`Error retrieving access token`エラーになる(2026-09-12に実際に発生・解決済み)。
+**このPCの`~/.clasprc.json`には`tokens.default`(`selfcafe001@gmail.com`)と`tokens.wdp`(`wood.designpark2018@gmail.com`、WDP用)の2つが入っている(2026-12-24に`clasp show-authorized-user --user …`で確認)。selfcafeのデプロイは`--user default`。** clasp v3.3.0系で作成した認証情報のため、他のPC/CI環境でも**同じv3.3.0系**のclaspを使わないと`.clasprc.json`形式の非互換で`Error retrieving access token`エラーになる(2026-09-12に実際に発生・解決済み)。
 
 ## 2. 権限引き継ぎチェックリスト
 
@@ -439,7 +439,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 - **端末に残さない**: 前回のパスワードの自動入力(`last_login_pw`)はやめた(ブラウザのパスワード保存に任せる)。ログインの履歴(2026-11-05〜、複数の店を受け持つ人向け、ユーザー指示「Googleの検索履歴のように」「候補を押したらパスワードを入れて」): パスワード欄を押すと、**この端末で一度ログインした店**が下に一覧で出て、押すとそのままログインする(`renderLoginHistory`/`pickLoginHistory`、×で1件ずつ消せる)。localStorage `login_history`(新しい順12件)に店名・店舗ID・**店舗のパスワード**を残す(店舗のパスワードはHPの店のページのアドレスの末尾で人に見られてよい決まりのため。上の「端末に残さない」の例外)。担当者は残さず一覧にも出さない。管理者は、管理者でログインしたときに「この端末に覚えますか？」と聞き(1回断るとその端末では`admin_remember_declined`で聞かない)、OKのときだけ残して一覧に出す(2026-11-05 ユーザー依頼「管理者だけ何回も入力が必要」。自分専用の端末だけでOKにする)。履歴から選んでログインに失敗したら(パスワード変更など)、その候補を消して入力を頼む(`_loginFromHistory`)。押してもパスワードが入らない候補は分かりにくいので、過去の端末の記録から店を拾うことはしない(ユーザー選択。サーバーから店舗パスワードを取り寄せる案は、誰でも全店のパスワードを見られるようになるため不採用)。店舗の端末からはパスワード一覧・練習用パスワードを消す。発注データ(getOrders)はログイン後に通行証付きで読む(`_loadOrders`)。読み込みに失敗しても手元の発注データは消さない。
 
 ### 外部PC・Bot・clasp
-- **80000785 PC**(前任者PC):
+- **80000785 PC**(前任者PC。現オーナーの作業PCで、「前任者」は引き継ぎ先から見た呼び名):
   - 2026-10-12に、ステラ取り込み2本・ポータル監視(`InternalPortalHealthWatchdog`)・会費ペイ用runner(`KaihipayActionsRunner`/`KaihipayRunnerWatchdog`)をすべて無効化した。このリポジトリの運用はPC非依存。
   - 遠隔での状態確認手段は無い(`selfcafe/pc-remote-ops`のrunnerは消えており、不要とオーナー判断で作り直さない。2026-10-06、7.4)。
 - **タスク登録スクリプト**: `scripts/register_*.ps1`と`run_*.cmd`は`C:\Users\80000785`とUserIdを決め打ちしている。別PCへ移すときは書き換えが必要。PythonはPATHでなくフルパスで指定する。
@@ -449,7 +449,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
   - バグ報告Bot: 6章。
   - 会費ペイ承認Bot・GBP承認Botは、別GASプロジェクト`kaihipay-gbp-approval-bot`にある(4章)。
 - **手動clasp**:
-  - `~/.clasprc.json`の`default`枠が個人アカウントに上書きされたことがあるので、必ず`--user selfcafe`を付ける。
+  - `~/.clasprc.json`の枠は`default`=selfcafe001、`wdp`=wood.designpark2018(2026-12-24確認)。`default`が個人アカウントに上書きされたことがあるので、デプロイ前に`clasp show-authorized-user --user default`でselfcafe001かを確かめ、`--user default`を付ける。
   - 作業フォルダは`gas_backend.js`と`appsscript.json`の2ファイルだけにする。比較用コピーを残すと`const`の重複宣言で本番全体が壊れる。
   - `clasp run`は使えないので、トリガー登録などはApps Scriptエディタから手で実行する。
 
