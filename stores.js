@@ -9,7 +9,7 @@ const STORES = {
   seto_iwayadou:'瀬戸岩屋堂', nagakute:'長久手', meieki_nishi:'名駅西口',
   nadia_sakae:'ナディアパーク栄', aratamabashi:'新瑞橋', sako:'栄生',
   hotei:'布袋駅', kamejima:'亀島', nakamura_torii:'中村日赤鳥居通',
-  taikodori:'太閤通駅', kouta:'幸田', hibino:'日比野', hoshigaoka:'星が丘',
+  taikodori:'太閤通駅', kouta:'幸田', hibino:'日比野', hoshigaoka:'星ヶ丘',
   ikeshita:'池下', toyota:'T-FACE豊田', hara:'原', fujigaoka:'藤が丘',
   gifu_kitagata:'イオンタウン岐阜北方', narumiyamashita:'鳴海山下', kisomisaki:'木曽岬',
   /* 関西 */
