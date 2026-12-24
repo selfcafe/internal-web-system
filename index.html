@@ -9434,14 +9434,20 @@ async function ensureAnnounceWidgetLoaded(storeId) {
   }
 }
 
-// 店舗あての業務連絡(宛先が店舗ID。2026-11-10 塩川さん: 野並店に「実際に届いてから納品済みを押して」を次のログインで必ず見せる)。
-// 未読なら、店の画面を開いたときに画面いっぱいに出し、「確認しました」で既読にする(既読は端末ごと。ほかの業務連絡と同じ)。
+// 未読の業務連絡は、店の画面を開いたときに画面いっぱいに出し、「確認しました」で既読にする(既読は端末ごと。ほかの業務連絡と同じ)。
+// 店舗あて(宛先が店舗ID。2026-11-10 塩川さん: 野並店に「実際に届いてから納品済みを押して」を次のログインで必ず見せる)に加え、
+// 2026-12-24から地域あて・全店あても対象(年内発注不可の連絡が「届きましたか？」の後ろに隠れ、栄生が気づかず発注した)。
+// 地域・全店あては公開から ANNOUNCE_WIDGET_DAYS 日以内のものだけ(古い未読が一度に出ないように)。
 // 「届きましたか？」(askOverdueDeliveries)より手前に出す。管理者が店の画面を見ているときは出さない
 let _storeNoticeOpen = false;
 function showStoreNotices(storeId) {
   if (_storeNoticeOpen || storeId !== storeTab || sessionStorage.getItem('admin_authed') === '1') return;
   const read = _announceReadSet();
-  const items = announceItems.filter(it => String(it.scope || '').split(',').indexOf(String(storeId)) >= 0 && !read.has(String(it.id)));
+  const dd = new Date(); dd.setDate(dd.getDate() - ANNOUNCE_WIDGET_DAYS);
+  const since = dd.toLocaleDateString('sv');
+  const items = announceItems.filter(it => !read.has(String(it.id)) && (
+    String(it.scope || '').split(',').indexOf(String(storeId)) >= 0
+    || String(it.publish_date || '').slice(0, 10) >= since));
   if (!items.length) return;
   _storeNoticeOpen = true;
   const ov = document.createElement('div');
@@ -9452,7 +9458,7 @@ function showStoreNotices(storeId) {
   const draw = () => {
     const it = items[i];
     ov.innerHTML = `<div style="background:white;border-radius:12px;max-width:520px;width:100%;padding:18px 16px;box-shadow:0 10px 30px rgba(0,0,0,.25)">
-      <div style="font-size:12px;color:#b91c1c;font-weight:700;margin-bottom:6px">⚠ ${esc(STORES[storeId] || '')}へのお知らせ${items.length > 1 ? `（${i + 1}/${items.length}）` : ''}</div>
+      <div style="font-size:12px;color:#b91c1c;font-weight:700;margin-bottom:6px">⚠ ${String(it.scope || '').split(',').indexOf(String(storeId)) >= 0 ? esc(STORES[storeId] || '') + 'へのお知らせ' : '業務連絡'}${items.length > 1 ? `（${i + 1}/${items.length}）` : ''}</div>
       <div style="font-size:17px;font-weight:700;color:#333;line-height:1.5;margin-bottom:10px">${esc(it.title)}</div>
       <div style="font-size:14px;color:#334155;line-height:1.85;white-space:pre-wrap;margin-bottom:16px">${esc(it.body || '')}</div>
       <button type="button" style="width:100%;padding:12px;background:#22703d;color:white;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit">確認しました</button>
