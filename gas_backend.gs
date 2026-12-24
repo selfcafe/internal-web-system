@@ -341,6 +341,7 @@ function _applyStoreTabOrderAndColors_(ss) {
   const names = _storeNames_();
   const nameToId = {};
   Object.keys(names).forEach(id => { nameToId[names[id]] = id; });
+  Object.keys(STORE_NAME_ALIASES).forEach(n => { if (names[STORE_NAME_ALIASES[n]]) nameToId[n] = STORE_NAME_ALIASES[n]; }); // 旧名称のタブも店舗タブとして扱う
 
   const sheets = ss.getSheets(); // 1回だけ取得(以前は2回呼んでいた無駄を削減)
   const utilityCount = sheets.filter(sh => !nameToId[sh.getName()]).length;
@@ -384,6 +385,9 @@ function reorderStoreTabs() {
 const STORES_JS_URL = 'https://selfcafe.github.io/internal-web-system/stores.js';
 const STORE_NAMES_CACHE_KEY = 'store_names_v1';
 let _cachedStoreNames = null;
+// 店名を変えた店の旧名称 → 店舗ID。名前で突き合わせる処理(店舗タブの判定・管理表の店名)が旧名称も拾うため。
+// 旧名称が残らなくなったら消してよい。2026-12-24 星が丘→星ヶ丘（正式名称）
+const STORE_NAME_ALIASES = { '星が丘': 'hoshigaoka' };
 function _storeNames_() {
   if (_cachedStoreNames) return _cachedStoreNames;
   _cachedStoreNames = Object.assign({}, _customStoreNames_(), _storeNamesJs_());
@@ -4182,6 +4186,7 @@ function syncOnboardingTrackSheet() {
   const nameToId = {};
   const strip = n => String(n || '').trim().replace(/店$/, '');
   Object.entries(_storeNames_()).forEach(([sid, nm]) => { nameToId[strip(nm)] = sid; });
+  Object.keys(STORE_NAME_ALIASES).forEach(n => { nameToId[strip(n)] = STORE_NAME_ALIASES[n]; }); // 旧名称の行も拾う
   const customRow = getSettings().find(r => r.key === 'custom_stores');
   Object.entries(_jsonOr_(customRow ? customRow.value : '{}', {})).forEach(([sid, v]) => { if (v && v.name) nameToId[strip(v.name)] = sid; });
   // 受講記録を店×人の章にまとめる
