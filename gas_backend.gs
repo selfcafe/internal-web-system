@@ -7418,6 +7418,18 @@ function flushOrderNotifyQueue() {
   return { ok: true, sent };
 }
 
+// 社内サイト Co-board の「通知」にも発注依頼を出す。合言葉(SITE_NOTIFY_KEY)が無ければ何もしない。失敗しても発注の通知には影響させない
+function _siteNotifyOrder_(storeId, items) {
+  try {
+    const key = PropertiesService.getScriptProperties().getProperty('SITE_NOTIFY_KEY');
+    if (!key) return;
+    const text = '発注依頼 ' + (_storeNames_()[storeId] || storeId) + '\n' +
+      (items || []).map(it => it.label + ' ' + it.qty + it.unit + (it.note ? '（' + it.note + '）' : '')).join('\n');
+    UrlFetchApp.fetch('https://selfcafe-board.pages.dev/api/notify', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ key: key.trim(), kind: '発注', text: text }) });
+  } catch (e) { console.error('サイトへの通知に失敗: ' + e.message); }
+}
+
 function sendAmazonOrderToBot_(storeId, items, toyo) {
   const props = PropertiesService.getScriptProperties();
   const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
@@ -7448,6 +7460,7 @@ function sendAmazonOrderToBot_(storeId, items, toyo) {
   } catch (e) { apexNote = '【アペックス】発注メールの下書きを作れませんでした（' + e.message + '）。PC から作ってください'; }
   const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     payload: JSON.stringify({ action: 'amazonOrder', apiKey, storeId, store: (_storeNames_()[storeId] || storeId) + (_isFcStore_(storeId) ? '（FC）' : ''), items, toyo: toyo || null, apexNote }) });
+  _siteNotifyOrder_(storeId, items);
   let out = {};
   try { out = JSON.parse(res.getContentText()); } catch (e) {}
   if (!out.ok) throw new Error('Amazon通知の送信失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
