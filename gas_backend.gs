@@ -455,7 +455,8 @@ const AUTH_SECRET_SETTING_KEYS = ['store_passwords', 'admin_pin', 'onboarding_pa
 // 認証なしで呼べるもの(Bot用のapiKey付きは各関数の中で鍵を確かめる)
 const AUTH_PUBLIC_ACTIONS = ['login', 'authStatus', 'getSettings', 'getStoreSettings',
   'markAmazonOrdered', 'markAmazonDenied', 'previewOrderText', 'createOrderRequest', 'getProductAlternatives',
-  'importSteraDailyFromBot'];
+  'importSteraDailyFromBot',
+  'siteOrders', 'siteOrderDecide'];   // 社内サイト Co-board(合言葉 SITE_NOTIFY_KEY を各関数で確かめる)
 // 練習モードの通行証で呼べるもの(onboarding-sandbox.js が本物へ送るものと揃える)
 const AUTH_ONB_ACTIONS = ['getSteraStockEstimate', 'getSteraProductGroups', 'getOnboardingProgress', 'saveOnboardingProgress'];
 // 店舗の通行証で呼べるもの: 店舗IDが自分の範囲(店舗・担当店舗)に入っていること。店舗IDが空(=全店舗)は管理者だけ
@@ -946,6 +947,8 @@ function doPost(e) {
     else if (b.action === 'deleteAnnouncement') result = deleteAnnouncement(b.id);
     else if (b.action === 'markAmazonOrdered')  result = markAmazonOrdered(b.apiKey, b.ids);
     else if (b.action === 'markAmazonDenied')   result = markAmazonDenied(b.apiKey, b.ids, b.reason);
+    else if (b.action === 'siteOrders')         result = siteOrders(b.key);
+    else if (b.action === 'siteOrderDecide')    result = siteOrderDecide(b.key, b.ids, b.decision, b.reason);
     else if (b.action === 'previewOrderText')   result = previewOrderText(b.apiKey, b.storeText, b.body);
     else if (b.action === 'createOrderRequest') result = createOrderRequest(b.apiKey, b.storeId, b.items);
     else if (b.action === 'getProductAlternatives') result = getProductAlternatives(b.apiKey, b.text);
@@ -7428,6 +7431,55 @@ function _siteNotifyOrder_(storeId, items) {
     UrlFetchApp.fetch('https://selfcafe-board.pages.dev/api/notify', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       payload: JSON.stringify({ key: key.trim(), kind: '発注', text: text }) });
   } catch (e) { console.error('サイトへの通知に失敗: ' + e.message); }
+}
+
+// ---------- 社内サイト Co-board から発注依頼を見て「発注した」「否認」を付ける(2026-12-28)。LINE WORKS のボタンも今まで通り使える ----------
+function _siteKeyOk_(key) {
+  const k = String(PropertiesService.getScriptProperties().getProperty('SITE_NOTIFY_KEY') || '').trim();
+  return !!k && String(key || '') === k;
+}
+
+// 未対応(新着・否認していない・発注日なし)の依頼を、店ごとに通知と同じ中身にして返す
+function siteOrders(key) {
+  if (!_siteKeyOk_(key)) return { error: 'unauthorized' };
+  const isTrue = v => v === true || String(v) === 'TRUE';
+  const rows = getOrders().filter(r => isTrue(r.is_new) && !isTrue(r.denied) && !_dateStr(r.order_date));
+  const bySid = {};
+  rows.forEach(r => { (bySid[r.store_id] = bySid[r.store_id] || []).push(r); });
+  const names = _storeNames_();
+  const orders = Object.keys(bySid).map(sid => {
+    const list = bySid[sid];
+    const n = _withAmazonOrderNotify_({}, sid, list)._notify;
+    if (!n) return null;
+    const dates = list.map(r => _dateStr(r.request_date)).filter(Boolean).sort();
+    return { storeId: sid, store: (names[sid] || sid) + (_isFcStore_(sid) ? '（FC）' : ''), date: dates[0] || '',
+      items: n.items, toyo: n.toyo && n.toyo.url ? { url: n.toyo.url, ids: (n.toyo.ids || []).map(String) } : null };
+  }).filter(Boolean);
+  orders.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  return { ok: true, orders: orders };
+}
+
+// Bot の「発注した」「否認する」と同じ処理。二重発注を防ぐため、結果は発注の通知先にも知らせる
+function siteOrderDecide(key, ids, decision, reason) {
+  if (!_siteKeyOk_(key)) return { error: 'unauthorized' };
+  if (decision !== 'ordered' && decision !== 'denied') return { error: 'decision' };
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY'), url = props.getProperty('GBP_PHOTO_BOT_URL');
+  const want = new Set((ids || []).map(String));
+  const stores = getOrders().filter(r => want.has(String(r.id))).map(r => r.store_id);
+  const why = String(reason || '').trim().slice(0, 500);
+  const out = decision === 'ordered' ? markAmazonOrdered(apiKey, ids) : markAmazonDenied(apiKey, ids, why);
+  if (out.ok && out.marked.length && url) {
+    try {
+      const names = _storeNames_();
+      const text = '【Co-boardで' + (decision === 'ordered' ? '発注済み】' : '否認】') +
+        Array.from(new Set(stores)).map(sid => names[sid] || sid).join('、') + '\n' + out.marked.join('、') +
+        (why ? '\n理由: ' + why : '') + (out.apexDraftNotes || []).map(n => '\n' + n).join('');
+      UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify({ action: 'orderReminder', apiKey: apiKey, text: text }) });
+    } catch (e) { console.error('発注グループへの知らせに失敗: ' + e.message); }
+  }
+  return out;
 }
 
 function sendAmazonOrderToBot_(storeId, items, toyo) {
