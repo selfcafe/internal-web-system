@@ -948,7 +948,7 @@ function doPost(e) {
     else if (b.action === 'markAmazonOrdered')  result = markAmazonOrdered(b.apiKey, b.ids);
     else if (b.action === 'markAmazonDenied')   result = markAmazonDenied(b.apiKey, b.ids, b.reason);
     else if (b.action === 'siteOrders')         result = siteOrders(b.key);
-    else if (b.action === 'siteOrderDecide')    result = siteOrderDecide(b.key, b.ids, b.decision, b.reason);
+    else if (b.action === 'siteOrderDecide')    result = siteOrderDecide(b.key, b.ids, b.decision, b.reason, b.by);
     else if (b.action === 'previewOrderText')   result = previewOrderText(b.apiKey, b.storeText, b.body);
     else if (b.action === 'createOrderRequest') result = createOrderRequest(b.apiKey, b.storeId, b.items);
     else if (b.action === 'getProductAlternatives') result = getProductAlternatives(b.apiKey, b.text);
@@ -7460,7 +7460,8 @@ function siteOrders(key) {
 }
 
 // Bot の「発注した」「否認する」と同じ処理。二重発注を防ぐため、結果は発注の通知先にも知らせる
-function siteOrderDecide(key, ids, decision, reason) {
+function siteOrderDecide(key, ids, decision, reason, by) {
+  const who = String(by || '').trim().slice(0, 40);
   if (!_siteKeyOk_(key)) return { error: 'unauthorized' };
   if (decision !== 'ordered' && decision !== 'denied') return { error: 'decision' };
   const props = PropertiesService.getScriptProperties();
@@ -7472,7 +7473,7 @@ function siteOrderDecide(key, ids, decision, reason) {
   if (out.ok && out.marked.length && url) {
     try {
       const names = _storeNames_();
-      const text = '【Co-boardで' + (decision === 'ordered' ? '発注済み】' : '否認】') +
+      const text = '【' + (who ? who + 'さんが' : '') + 'Co-boardで' + (decision === 'ordered' ? '発注済み】' : '否認】') +
         Array.from(new Set(stores)).map(sid => names[sid] || sid).join('、') + '\n' + out.marked.join('、') +
         (why ? '\n理由: ' + why : '') + (out.apexDraftNotes || []).map(n => '\n' + n).join('');
       UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
