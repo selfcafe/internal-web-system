@@ -1006,6 +1006,7 @@ function _dispatchNotifies_(result) {
         const _satoId = PropertiesService.getScriptProperties().getProperty('LW_USER_ID_BUGREPORT');
         _bugReportAdminUserIds_().filter(uid => uid !== _satoId).forEach(uid => sendBugReportBotNotification_(n.message, uid));
         sendBugReportToOwnerBot_(n.message);
+        _siteNotifyBug_(n.message);
         if (n.isNew && n.no) dispatchBugTriage_(n.no);
       }
       else if (n.type === 'bugReportLineWorksAck') sendBugReportBotNotification_(n.message, n.userId);
@@ -7342,6 +7343,7 @@ function sendSystemErrorToOwner_(message) {
   if (cache.get(dedupKey)) return;
   cache.put(dedupKey, '1', 600);
   sendBugReportToOwnerBot_(message);
+  _siteNotifyBug_(message);
 }
 // 自動調査の結果を塩川用Botへ送る(Actions からスクリプトの鍵付きで呼ぶ。管理者・スクリプト以外は doPost で断る)
 function notifyOwnerBugTriage(text) {
@@ -7419,6 +7421,16 @@ function flushOrderNotifyQueue() {
     } catch (e) { console.error('発注依頼の通知(まとめ)の送信に失敗 ' + sid + ': ' + e.message); }
   });
   return { ok: true, sent };
+}
+
+// 社内サイト Co-board の「通知」にもバグ報告とシステムエラーを出す(担当の無い種類なので管理者だけに出る)。失敗しても他の通知には影響させない
+function _siteNotifyBug_(message) {
+  try {
+    const key = PropertiesService.getScriptProperties().getProperty('SITE_NOTIFY_KEY');
+    if (!key) return;
+    UrlFetchApp.fetch('https://selfcafe-board.pages.dev/api/notify', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ key: key.trim(), kind: 'バグ', text: String(message || '') }) });
+  } catch (e) { console.error('サイトへの通知に失敗: ' + e.message); }
 }
 
 // 社内サイト Co-board の「通知」にも発注依頼を出す。合言葉(SITE_NOTIFY_KEY)が無ければ何もしない。失敗しても発注の通知には影響させない
