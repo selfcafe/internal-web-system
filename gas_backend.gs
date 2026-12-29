@@ -7336,8 +7336,19 @@ function dispatchBugTriage_(no) {
 // doGet/doPost の【システムエラー】通知(2026-10-19〜): 佐藤テストBotではなく塩川用Botへ送る(管理を塩川さんに移したため)。
 // Bot側の窓口はバグ報告と同じ action 'bugReport'(文字だけ送れる窓口がこれしか無いため)。
 // 同じ文面は10分に1回だけ送る(2026-10-18 17:14、同時呼び出し上限で同じエラーが1秒に10件出て、10件とも送ろうとした)。
+// 読み込み(doGet)の一時的な接続エラーは、読み直せば直るので1回では知らせない(2026-12-29 ユーザー指示)。
+// 1時間に3回以上続いたら知らせる。書き込み(doPost)は反映されていないかもしれないので、今まで通りすぐ知らせる。
+const TRANSIENT_ERROR_RE = /サービスに接続できなくなりました|サーバー ?エラーが発生しました|Service Spreadsheets (failed|timed out)|a server error occurred|Service unavailable|Address unavailable/i;
+function _isPassingError_(message, cache) {
+  if (!/^【システムエラー】doGet /.test(message) || !TRANSIENT_ERROR_RE.test(message)) return false;
+  const now = Date.now();
+  const times = JSON.parse(cache.get('syserr_passing') || '[]').filter(t => now - t < 3600 * 1000).concat(now);
+  cache.put('syserr_passing', JSON.stringify(times.slice(-10)), 3600);
+  return times.length < 3;
+}
 function sendSystemErrorToOwner_(message) {
   const cache = CacheService.getScriptCache();
+  if (_isPassingError_(String(message), cache)) { console.log('一時的なエラーのため通知しない: ' + message); return; }
   const dedupKey = 'syserr_' + Utilities.base64EncodeWebSafe(
     Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, message, Utilities.Charset.UTF_8));
   if (cache.get(dedupKey)) return;
