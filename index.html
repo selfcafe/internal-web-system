@@ -2566,14 +2566,14 @@ function getInventoryPeriodData(storeId, periodLabel) {
 // GAS側はappend-onlyのログシートに記録し、読み出し時に合計する（saveOrders等の
 // 全件削除→再送信と違い、既存行を書き換えないので同時実行でも壊れない）
 const INVENTORY_DELIVERY_KEY = 'inventory_delivery_auto_data';
-function addInventoryDeliveryAuto(storeId, periodLabel, productName, pieces, localOnly) {
+function addInventoryDeliveryAuto(storeId, periodLabel, productName, pieces, localOnly, counting) {
   const all = JSON.parse(localStorage.getItem(INVENTORY_DELIVERY_KEY) || '{}');
   if (!all[storeId]) all[storeId] = {};
   if (!all[storeId][periodLabel]) all[storeId][periodLabel] = {};
   all[storeId][periodLabel][productName] = (all[storeId][periodLabel][productName] || 0) + pieces;
   localStorage.setItem(INVENTORY_DELIVERY_KEY, JSON.stringify(all));
   if (localOnly) return;
-  gasPost('recordInventoryDelivery', { storeId, periodLabel, product: productName, qty: pieces })
+  gasPost('recordInventoryDelivery', { storeId, periodLabel, product: productName, qty: pieces, counting: !!counting })
     .catch(e => console.error('納品自動集計の送信エラー:', e));
 }
 function setInventoryPeriodData(storeId, periodLabel, rec) {
@@ -2779,7 +2779,9 @@ async function goToInventoryConfirm() {
   // 期末在庫が空の品があれば確認画面へ進まない(2026-11-12。送信時(_submitInventoryInner)と同じ判定)
   const period = getInventoryCountPeriod();
   if (!_alertInventoryBlanks(period, getInventoryPeriodData(storeTab, period.label))) return;
-  await askOverdueDeliveries(true); inventoryStep = 'confirm'; renderInventory();
+  _countingPeriodLabel = period.label;
+  try { await askOverdueDeliveries(true); } finally { _countingPeriodLabel = null; }
+  inventoryStep = 'confirm'; renderInventory();
 }
 // 期末在庫が空欄の品があれば知らせて false を返す。空欄は月初発注の計算から外れ、本当は0の品が発注されなくなるため
 function _alertInventoryBlanks(period, periodData) {
@@ -9061,13 +9063,20 @@ function deliveredPiecesForRow(row) {
   return qtyToPieces(prodByName(row.product), row.qty, row.unitMode);
 }
 // localOnly: サーバーにはもう記録済み(端末の手元の数だけ足す)
+// 棚卸の前の「届きましたか？」に答えている間だけ、その棚卸の対象月が入る。このときの「届いた」は数える分なので対象月の納品にする。
+// それ以外は今日の月(その月の棚卸を送った後なら、GAS側が翌月の納品にする)
+let _countingPeriodLabel = null;
 function recordDeliveredRows(storeId, rows, localOnly) {
-  const period = getInventoryPeriod(new Date());
+  const counting = !!_countingPeriodLabel;
+  const label = _countingPeriodLabel || getInventoryPeriod(new Date()).label;
   rows.forEach(row => {
     if (!row.product) return;
     const pieces = deliveredPiecesForRow(row);
     if (pieces == null || !pieces) return;
-    addInventoryDeliveryAuto(storeId, period.label, row.product, pieces, localOnly);
+    addInventoryDeliveryAuto(storeId, label, row.product, pieces, localOnly, counting);
+    // 棚卸の確認画面と送信はこの読み込み済みの数を使うので、ここでも足す(足さないと当月納品から漏れる)
+    const rec = counting && _inventoryDeliveryCache[storeId] && _inventoryDeliveryCache[storeId][label];
+    if (rec) rec.totals[row.product] = (rec.totals[row.product] || 0) + pieces;
   });
 }
 
@@ -9172,7 +9181,7 @@ function openDeliveryMismatch(id) {
       try {
         r = await gasPost('reportDeliveryMismatch', { storeId: storeTab, product: label,
           ordered: `${o.qty} ${o.unit}`, delivered: `${n} ${o.unit}`, orderDate: row.orderDate || '', requestDate: row.requestDate || '', note: memo,
-          row: _rowToDb(dRow, storeTab), pieces: deliveredPiecesForRow(dRow), periodLabel: getInventoryPeriod(new Date()).label });
+          row: _rowToDb(dRow, storeTab), pieces: deliveredPiecesForRow(dRow), periodLabel: _countingPeriodLabel || getInventoryPeriod(new Date()).label, counting: !!_countingPeriodLabel });
         if (r && r.error) throw new Error(r.error);
       } catch (e) {
         btn.disabled = false; btn.style.opacity = ''; msg.style.color = '#dc2626';

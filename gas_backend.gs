@@ -908,7 +908,7 @@ function doPost(e) {
     else if (b.action === 'saveOrderImage')     result = saveOrderImage(b.imageBase64, b.imageMime, b.filename);
     else if (b.action === 'saveChecksheetData') result = saveChecksheetData(b.storeId, b.periodLabel, b.data);
     else if (b.action === 'saveInventorySnapshot') result = saveInventorySnapshot(b.storeId, b.periodLabel, b.rows, b.remarks);
-    else if (b.action === 'recordInventoryDelivery') result = recordInventoryDelivery(b.storeId, b.periodLabel, b.product, b.qty);
+    else if (b.action === 'recordInventoryDelivery') result = recordInventoryDelivery(b.storeId, _deliveryPeriod_(b.storeId, b.periodLabel, b.counting), b.product, b.qty);
     else if (b.action === 'recordInventoryTransfer') result = recordInventoryTransfer(b.managerId, b.fromStore, b.toStore, b.product, b.qty, b.note);
     else if (b.action === 'cancelInventoryTransfer') result = cancelInventoryTransfer(b.managerId, b.transferId);
     else if (b.action === 'sendInventoryTransfer') result = sendInventoryTransfer(b.storeId, b.toStore, b.product, b.qty, b.note, b.sentBy);
@@ -4551,7 +4551,7 @@ function reportDeliveryMismatch(storeId, b) {
     if (!sr || sr.error) return { error: (sr && sr.error) || '納品済みにできませんでした' };
     duplicate = !!sr.duplicate;
     const pieces = Number(b.pieces);
-    if (!duplicate && b.periodLabel && b.row.product && pieces > 0) recordInventoryDelivery(storeId, b.periodLabel, b.row.product, pieces);
+    if (!duplicate && b.periodLabel && b.row.product && pieces > 0) recordInventoryDelivery(storeId, _deliveryPeriod_(storeId, b.periodLabel, b.counting), b.row.product, pieces);
     delivered = true;
   }
   const clip = v => String(v == null ? '' : v).slice(0, 200);
@@ -4974,6 +4974,20 @@ function getDeliveryAutoSheet(sheetId) {
 // 解決する。以前は常に現行ファイルへ書いていたため、年次切り替え直後に前年最終期間(締めが翌月5日の
 // ため1/1〜1/5にも「納品済み」が押されうる)の記録が新ファイルに紛れ込み、読み取り側(旧ファイルを
 // 見に行く)と食い違って迷子になる欠陥があった。
+// 店の「納品済み」を何月の当月納品にするか。棚卸の前の確認で「届いた」(counting=true)ならその対象月。
+// それ以外で、その月の棚卸をもう送っていれば翌月(数に入っていない品なので。2026-12-30)。
+// counting を送らない古い画面は今まで通り
+function _deliveryPeriod_(storeId, periodLabel, counting) {
+  if (counting !== false) return periodLabel;
+  const sheetId = _inventorySheetIdForPeriod_(periodLabel);
+  const p = INVENTORY_COLS.indexOf('period_label'), s = INVENTORY_COLS.indexOf('store_id');
+  const submitted = _inventoryLogRowsCached_(sheetId).some((r, i) => i > 0 &&
+    String(r[s]) === String(storeId) && _invMonthLabelStr(r[p], sheetId) === String(periodLabel));
+  if (!submitted) return periodLabel;
+  const y = Number(String(periodLabel).slice(0, 4)), m = Number(String(periodLabel).slice(5, 7));
+  return m === 12 ? (y + 1) + '-01' : y + '-' + ('0' + (m + 1)).slice(-2);
+}
+
 function recordInventoryDelivery(storeId, periodLabel, product, qty) {
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
   const sheet = getDeliveryAutoSheet(sheetId);
@@ -5030,7 +5044,11 @@ function _invalidateDeliveryAutoCache_(sheetId) {
 // periodLabelの年から参照先ファイルを自動解決する(getInventoryHistoryと同じ_inventorySheetIdForPeriod_を再利用)
 function getInventoryDeliveryAuto(storeId, periodLabel) {
   const totals = {};
-  _deliveryAutoRowsCached_(_inventorySheetIdForPeriod_(periodLabel)).forEach(row => {
+  // 1月分は、年の切り替え(1/1)より前に記録した行が前の年のファイルにあるので、そちらも足す
+  const sheetId = _inventorySheetIdForPeriod_(periodLabel);
+  const prevId = String(periodLabel).slice(5, 7) === '01' && INVENTORY_SHEET_ID_ARCHIVE[String(Number(String(periodLabel).slice(0, 4)) - 1)];
+  const rows = _deliveryAutoRowsCached_(sheetId).concat(prevId && prevId !== sheetId ? _deliveryAutoRowsCached_(prevId) : []);
+  rows.forEach(row => {
     if (String(row.store_id) !== String(storeId)) return;
     if (row.period_label !== String(periodLabel)) return;
     totals[row.product] = (totals[row.product] || 0) + row.qty;

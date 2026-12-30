@@ -315,6 +315,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 
 ### 発注・納品
 - **FC店の発注依頼(2026-10-18〜)**: FC店も直営と同じく発注依頼を出し(ポータルかLINE)、本部がアペックスへ発注する。発注タブ・管理画面の発注依頼一覧/履歴のFCタブを出す(以前は隠していた)。選べる品は直営と同じ(店舗別取扱商品)。**FC店は原料に値段を付けない**(2026-10-19 ユーザー決定。卸値表は使わない)。棚卸でもFC店の行は単価・金額を空にする(`saveInventorySnapshot`)。Botへの通知はFC店の店名に「(FC)」を付ける(`sendAmazonOrderToBot_`)。
+- **「納品済み」を何月の当月納品にするか**(2026-12-30〜): 棚卸の確認画面へ進む前の「届きましたか？」で「届いた」は、その棚卸の対象月(`_countingPeriodLabel`)に記録し、画面の読み込み済みの数(`_inventoryDeliveryCache`)にも足す(足していなかったため、ここで答えた品が当月納品から漏れていた)。それ以外の「納品済み」は今日の月で、その月の棚卸を送った後ならGAS(`_deliveryPeriod_`)が翌月にする。1月分は切り替え前に記録した行が前年ファイルにあるので`getInventoryDeliveryAuto`が両方読む。店舗間の在庫移動は対象外(今まで通り今日の月)。
 - **ケース換算**:
   - 実際数量の単位の既定値は`effectiveActualUnitMode`に一本化している。独自の判定を書くと、ケース単位の商品がバラで確定する事故が再発する。
   - 「納品済み」ボタンは`_markDeliveredInProgress`で二重送信を防いでいる。
