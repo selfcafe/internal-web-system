@@ -6210,6 +6210,10 @@ function buildStoreInventorySheet(storeId, periodLabel) {
   // 対象期間の行(同じ期間で再実行した場合の重複)だけ削除してから最新版を末尾に追記する。
   // 期間列は同一期間ブロック内でmerge()して見た目だけ結合しているため、ブロック2行目以降は
   // 列A自体が空になる——非空行を新しいブロックの開始とみなし、続く空欄行を同じブロックとして束ねる
+  // 古い表を消して書き直す間はロックする。同時に走ると同じ月の表が2つと空白行が残る(2026-12-30 栄生・瀬戸岩屋堂)
+  const lock = LockService.getScriptLock();
+  lock.waitLock(60000);
+  try {
   const existing = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues() : [];
   const periodLabelJa = _periodLabelJa_(periodLabel);
   const blocks = []; // { periodText, startIdx, endIdx }(existing配列上の0-based index、両端含む)
@@ -6361,6 +6365,10 @@ function buildStoreInventorySheet(storeId, periodLabel) {
   _protectStoreInventorySourceCols_(sheet);
 
   return { ok: true, store: sheetName, period: periodLabel, rows: outRows.length };
+  } finally {
+    SpreadsheetApp.flush(); // ロックを放す前に書き込みを確定させる
+    lock.releaseLock();
+  }
 }
 
 // 店舗タブのうち「元データからコピーしているだけの値の列」(2026-10-05、ユーザー指示)。
