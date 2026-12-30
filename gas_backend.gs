@@ -2847,6 +2847,7 @@ function _spaceUnmatchedNotify_(cals) {
     + fresh.slice(0, 15).map(c => '・' + String(c.name).slice(0, 40) + '（' + c.unm + '件）').join('\n')
     + '\nカレンダー名が、ポータルの店名と違う書き方かもしれません。店を教えてもらえれば紐付けを足します。';
   _bugReportAdminUserIds_().forEach(uid => sendBugReportBotNotification_(msg, uid));
+  _siteNotifyBug_(msg);
 }
 // パートナー画面から(店舗の通行証の範囲だけ)。行が無い店は has:false(=「スペース予約」タブを出さない)
 function getSpaceReservations(storeId) {
