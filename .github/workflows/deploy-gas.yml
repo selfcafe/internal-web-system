@@ -159,3 +159,26 @@ jobs:
             console.log('承認の状態: ' + a.status + ' / Gmail: ' + a.gmail);
             if (!a.ok) { console.log('::error::権限の承認が足りません。' + (a.fix || '')); process.exit(1); }
           "
+
+      # 版数の見張り(2026-12-31)。Apps Script は版が200個で反映できなくなる(消せるのはエディタの「プロジェクトの履歴」だけ)。
+      # 170個を超えたら、反映のたびにバグ報告の通知先へ知らせる。反映に失敗したときも数える
+      - name: Check version count (版の上限が近いか)
+        if: always()
+        continue-on-error: true
+        working-directory: gas-deploy
+        env:
+          PORTAL_SCRIPT_KEY: ${{ secrets.PORTAL_SCRIPT_KEY }}
+          CLASP_DEPLOYMENT_ID: ${{ secrets.CLASP_DEPLOYMENT_ID }}
+        run: |
+          count=$(clasp list-versions | sed -n 's/^Found \([0-9]*\) version.*/\1/p' | head -1)
+          echo "版の数: ${count:-取得できず} / 200"
+          [ -n "$count" ] || { echo "::warning::版の数を取得できませんでした"; exit 0; }
+          [ "$count" -ge "${VERSION_WARN_AT:-170}" ] || exit 0
+          COUNT="$count" node -e "
+            const n = Number(process.env.COUNT);
+            const text = '【ポータル】Apps Scriptの版が ' + n + '/200 個です(残り ' + (200 - n) + ' 回で反映できなくなります)。\n' +
+              'selfcafeで「プロジェクトの履歴」→一括削除で古い版を消してください。';
+            fetch('https://script.google.com/macros/s/' + process.env.CLASP_DEPLOYMENT_ID + '/exec', { method: 'post', headers: { 'Content-Type': 'text/plain' },
+              body: JSON.stringify({ action: 'notifyOwnerBugTriage', text, scriptKey: process.env.PORTAL_SCRIPT_KEY || '' }) })
+              .then(r => r.json()).then(o => console.log('送信結果: ' + (o.ok ? 'ok' : o.error)));
+          "
