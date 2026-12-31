@@ -2654,7 +2654,9 @@ function _ymd(d) {
 }
 // デイリーカウント＝チェックシートの「補充」列（'prod:'+商品名）の、前回の棚卸から今回の棚卸までの合計
 // (2026-12-31。暦の月で区切ると、棚卸を早めた月の後の補充がどちらの月にも合わなかった)。
-// 前回の棚卸の時刻が無いときは、今まで通りその月の合計。棚卸した日の分は、入力した時刻が棚卸より後なら次の回。
+// 前回の棚卸の時刻が無いときは、今まで通りその月の合計。区切りは日単位で、棚卸した営業日の補充はその棚卸の分
+// (「補充→棚卸」の順を確認画面の前に確かめる)。入力時刻(_enteredAt)は使わない: 日ごとに1つで、清掃チェックなどを
+// 後から保存しても更新されるため、その日の補充が丸ごと次の回に移ったり二重に数えたりした(2026-12-31 巣鴨駅南口)。
 // 消費量との一致確認用の参考表示（閲覧のみ、2026-07-21に表示のみ復活。送信ブロックは復活させない）
 function getInventoryDailyCount(storeId, periodLabel, productName) {
   const { prev, cur } = _inventoryCounted(storeId, periodLabel);
@@ -2668,16 +2670,13 @@ function getInventoryDailyCount(storeId, periodLabel, productName) {
     Object.values(getChecksheetData(storeId, periodLabel)).forEach(add);
     return has ? sum : '';
   }
-  const from = new Date(prev), to = cur ? new Date(cur) : new Date();
-  const fromDay = _ymd(from), toDay = _ymd(to);
+  const bizDay = d => _businessDateFromDateTime(`${_ymd(d)} ${d.toTimeString().slice(0, 8)}`);
+  const fromDay = bizDay(new Date(prev)), toDay = cur ? bizDay(new Date(cur)) : checksheetToday();
   const [y, m] = periodLabel.split('-').map(Number);
   const nextLabel = _ymd(new Date(y, m, 1)).slice(0, 7);
   [_prevPeriodLabel(periodLabel), periodLabel, nextLabel].forEach(label => {
     Object.entries(getChecksheetData(storeId, label)).forEach(([day, dayData]) => {
-      const at = Date.parse(dayData._enteredAt || '');
-      if (day < fromDay || (day === fromDay && !(at > from.getTime()))) return;
-      if (day > toDay || (day === toDay && cur && at > to.getTime())) return;
-      add(dayData);
+      if (day > fromDay && day <= toDay) add(dayData);
     });
   });
   return has ? sum : '';
