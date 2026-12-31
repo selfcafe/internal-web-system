@@ -42,7 +42,8 @@ gh workflow run deploy-gas.yml --repo selfcafe/internal-web-system --ref main
 | `BUGREPORT_SHEET_ID` | バグ報告専用スプレッドシート(6章) |
 | `DELIVERY_HISTORY_SHEET_ID` | 発注「納品済み」履歴専用スプレッドシート |
 | `GAS_URL`/`STERA_EMAIL`/`STERA_PASSWORD` | `stera-daily-import.yml`(self-hosted)用、80000785 PC上のPython実行に必要 |
-| `SECRETS_ADMIN_TOKEN` | GitHub Secrets/Variablesを書き換えられる強い権限のPAT。5章の年次切り替え専用 |
+| `ADMIN_APP_PRIVATE_KEY` | 組織のGitHub App `selfcafe-rollover`の秘密鍵。5章の年次切り替え専用(Variable `ADMIN_APP_ID`と組で使う) |
+| `SECRETS_ADMIN_TOKEN` | 旧方式の個人トークン(2026-12-31から未使用・予備)。2027-01-01の切り替え成功を確認したら削除してよい |
 
 必要なGitHub Actions Variables:
 | Variable名 | 用途 |
@@ -81,7 +82,7 @@ GitHub Secretsの値自体は招待した相手からは見えない(上書き�
 3. 画像保存用Driveフォルダ(`IMAGE_FOLDER_ID`、`gas_backend.gs`内で確認可能)
 4. **80000785 PC自体へのアクセス**(遠隔での状態確認手段は無い、8章「外部PC・Bot・clasp」参照)——2026-10-12に全タスクを無効化済みで、日常運用には不要。ステラ取込みを再開する場合だけ関係する。GitHub権限とは完全に別系統
 5. LINE WORKS Bot(在庫差異検知Bot「佐藤テスト」等)の管理者アカウント
-6. **`SECRETS_ADMIN_TOKEN`(5章)** — GitHub Secrets/Variablesを書き換えられる強い権限のトークン。手放す際はGitHub側で無効化(Revoke)すること
+6. **GitHub App `selfcafe-rollover`(5章)** — 組織の所有なので担当者が代わっても使える。前任者が鍵ファイル(`.pem`)を持っている可能性がある場合は、Credentials → Key pairsで作り直して古い鍵を削除し、Secret `ADMIN_APP_PRIVATE_KEY`を差し替える。旧Secret `SECRETS_ADMIN_TOKEN`が残っていれば削除する
 
 **完全に手放した場合、`CLASP_CREDENTIALS`は無効化しておくこと**(`selfcafe001@gmail.com`のGoogleアカウント設定→セキュリティ→サードパーティアクセスからclaspのOAuth権限を取り消せる)。取り消さない限り、GitHub Secretsを知っている人は誰でも(あなたが権限を外された後も)デプロイを実行できてしまう。
 
