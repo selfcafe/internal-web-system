@@ -5705,8 +5705,8 @@ const ROLLUP_CATEGORIES = ['アペックス', 'トーベン', 'CS3', '水', 'お
 // 2026-12-31、確定申告用の在庫額だけにした(消費額・原価率は納品分が入らず誤っていた。原価率は店舗タブで見る)
 const ROLLUP_METRIC_SUFFIXES = ['opening_amount', 'closing_amount'];
 const ROLLUP_METRIC_HEADERS_JA = ['期首在庫額', '期末在庫額'];
-// これより前の月は試験期間の記録(1〜2店)なので集計に載せない
-const ROLLUP_FIRST_PERIOD = '2026-10';
+// 7〜9月は試験期間(1〜2店)の記録だが、月ごとの推移を残すため載せる(2026-12-31)
+const ROLLUP_FIRST_PERIOD = '2026-07';
 // 2026-08-21、ユーザー要望で東海/関西/関東のエリアごとにまとめて表示するよう変更(FC店舗は対象外に
 // なったため意味が無くなったstore_type(FC/直営)列は廃止し、代わりにエリア列を持たせる)
 const INVENTORY_ROLLUP_COLS = ['period_label', 'area', 'store_name', 'store_id']
