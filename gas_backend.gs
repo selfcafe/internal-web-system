@@ -5692,7 +5692,7 @@ function setupInventoryDisposedHighlight() {
 // 店舗ごとにブロックをコピーする構成で結合セル・空行・不要な列が多く整理されていなかったため、
 // 店舗を列ではなく行として並べる「縦持ち（tidy）」な表にする——Sheets標準のフィルタ/ピボットを
 // 使って自由に絞り込める形にする狙い。migrateInventoryColumns等と同じ「呼ばれる度に作り直す」
-// ワンショット関数（?action=buildInventoryRollup&periodLabel=2026-07で実行）。
+// 毎朝自動更新(runDailyInventoryRollup)。?action=buildInventoryRollup&periodLabel=2026-12でも実行できる。
 // ----------------------------------------------------------------
 const SHEET_INVENTORY_ROLLUP = '全店舗棚卸集計';
 const SHEET_INVENTORY_MISSING = '棚卸未提出店舗';
@@ -5702,8 +5702,11 @@ const SHEET_INVENTORY_MISSING = '棚卸未提出店舗';
 // 「水」「アイス」(レディーボーデン各種)「お菓子」(それ以外+tokai_snack)にさらに分ける。
 // other(消耗品)・vcmr4g507w(清掃用品)は原価率の話ではないため対象外。
 const ROLLUP_CATEGORIES = ['アペックス', 'トーベン', 'CS3', '水', 'お菓子', 'アイス'];
-const ROLLUP_METRIC_SUFFIXES = ['opening_amount', 'closing_amount', 'consumption_amount', 'cost_rate'];
-const ROLLUP_METRIC_HEADERS_JA = ['期首在庫額', '期末在庫額', '消費額', '原価率'];
+// 2026-12-31、確定申告用の在庫額だけにした(消費額・原価率は納品分が入らず誤っていた。原価率は店舗タブで見る)
+const ROLLUP_METRIC_SUFFIXES = ['opening_amount', 'closing_amount'];
+const ROLLUP_METRIC_HEADERS_JA = ['期首在庫額', '期末在庫額'];
+// これより前の月は試験期間の記録(1〜2店)なので集計に載せない
+const ROLLUP_FIRST_PERIOD = '2026-10';
 // 2026-08-21、ユーザー要望で東海/関西/関東のエリアごとにまとめて表示するよう変更(FC店舗は対象外に
 // なったため意味が無くなったstore_type(FC/直営)列は廃止し、代わりにエリア列を持たせる)
 const INVENTORY_ROLLUP_COLS = ['period_label', 'area', 'store_name', 'store_id']
@@ -5792,11 +5795,13 @@ function _deliveryAutoTotalsForPeriod_(periodLabel) {
 // 年またぎ対応(2026-09-12): periodLabelの年から参照先ファイルを解決する(_inventorySheetIdForPeriod_)。
 // 年をまたいで書き戻す先(全店舗棚卸集計タブ)も同じファイルでなければならないため、
 // 下のss=SpreadsheetApp.openById(...)も同じsheetIdを使う
+// 2026-12-31: 毎回「その年のファイルにある全期間」を作り直すので、過去の月も消えずに残る(新しい月が上)。
+// 「棚卸未提出店舗」は最新の月だけを毎回上書きする。
 function buildInventoryRollup(periodLabel) {
   if (!periodLabel) return { error: 'periodLabelは必須です（例: 2026-07）' };
+  const year = String(periodLabel).slice(0, 4);
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
   const data = _inventoryLogRowsCached_(sheetId);
-  const hasData = data.length > 1;
   const idx = {};
   // 列位置はヘッダーの表示テキスト(日本語)ではなく、INVENTORY_COLSの宣言順を正として読む
   INVENTORY_COLS.forEach((c, i) => { idx[c] = i; });
@@ -5804,13 +5809,23 @@ function buildInventoryRollup(periodLabel) {
   const storeNames = _storeNames_();
   const meta = _productMeta_();
 
+  const periods = Array.from(new Set(data.slice(1)
+    .map(r => String(_invMonthLabelStr(r[idx.period_label], sheetId) || ''))
+    .filter(p => p.slice(0, 4) === year && p >= ROLLUP_FIRST_PERIOD)))
+    .sort().reverse();
+  if (!periods.length) return { ok: true, skipped: 'no_data', year: year };
+
+  const subtotalRowIdxs = []; // 書き込み後に太字にする行番号(1始まり、ヘッダー分+1込み)を集める
+  const outRows = [];
+  let latestSubmitted = {};
+  periods.forEach((period, periodIdx) => {
   // 店舗ID -> カテゴリ -> {opening, closing}(円)の合計
   const totalsByStore = {};
   const submitted = {};
-  if (hasData) {
+  {
     for (let i = 1; i < data.length; i++) {
       const r = data[i];
-      if (_invMonthLabelStr(r[idx.period_label], sheetId) !== String(periodLabel)) continue;
+      if (_invMonthLabelStr(r[idx.period_label], sheetId) !== period) continue;
       const storeId = String(r[idx.store_id]);
       submitted[storeId] = true;
       // FC店舗は全店舗棚卸集計(このシート)の対象外(ユーザー要望、2026-08-21)。
@@ -5838,50 +5853,48 @@ function buildInventoryRollup(periodLabel) {
     rowsByArea[area].push(storeId);
   });
 
-  const subtotalRowIdxs = []; // 書き込み後に太字にする行番号(1始まり、ヘッダー分+1込み)を集める
-  const outRows = [];
   ROLLUP_AREA_ORDER.filter(area => rowsByArea[area]).forEach(area => {
     const areaTotals = {};
     rowsByArea[area].sort().forEach(storeId => {
-      const row = [periodLabel, area, storeNames[storeId] || storeId, storeId];
+      const row = [period, area, storeNames[storeId] || storeId, storeId];
       ROLLUP_CATEGORIES.forEach(cat => {
         const t = totalsByStore[storeId][cat];
-        if (!t) { row.push('', '', '', ''); return; }
-        const consumption = t.opening - t.closing;
-        const costRate = t.opening > 0 ? consumption / t.opening : '';
-        row.push(Math.round(t.opening), Math.round(t.closing), Math.round(consumption), costRate);
+        if (!t) { row.push('', ''); return; }
+        row.push(Math.round(t.opening), Math.round(t.closing));
         if (!areaTotals[cat]) areaTotals[cat] = { opening: 0, closing: 0 };
         areaTotals[cat].opening += t.opening;
         areaTotals[cat].closing += t.closing;
       });
       outRows.push(row);
     });
-    const subtotalRow = [periodLabel, area, area + ' 小計', ''];
+    const subtotalRow = [period, area, area + ' 小計', ''];
     ROLLUP_CATEGORIES.forEach(cat => {
       const t = areaTotals[cat];
-      if (!t) { subtotalRow.push('', '', '', ''); return; }
-      const consumption = t.opening - t.closing;
-      const costRate = t.opening > 0 ? consumption / t.opening : '';
-      subtotalRow.push(Math.round(t.opening), Math.round(t.closing), Math.round(consumption), costRate);
+      if (!t) { subtotalRow.push('', ''); return; }
+      subtotalRow.push(Math.round(t.opening), Math.round(t.closing));
     });
     outRows.push(subtotalRow);
     subtotalRowIdxs.push(outRows.length + 1); // +1: ヘッダー行の分
+  });
+    if (periodIdx === 0) latestSubmitted = submitted;
   });
 
   const ss = SpreadsheetApp.openById(sheetId);
   const sheet = ss.getSheetByName(SHEET_INVENTORY_ROLLUP) || ss.insertSheet(SHEET_INVENTORY_ROLLUP);
   sheet.clearContents();
   sheet.clearConditionalFormatRules();
+  sheet.clearFormats();
+  // 期間(A列)は日付に自動変換されないようプレーンテキストにする
+  sheet.getRange(1, 1, outRows.length + 1, 1).setNumberFormat('@');
+  sheet.getRange(1, 1, 1, INVENTORY_ROLLUP_COLS.length).setFontWeight('bold');
   sheet.getRange(1, 1, 1, INVENTORY_ROLLUP_COLS.length).setValues([INVENTORY_ROLLUP_HEADERS_JA]);
   if (outRows.length) {
     sheet.getRange(2, 1, outRows.length, INVENTORY_ROLLUP_COLS.length).setValues(outRows);
     ROLLUP_CATEGORIES.forEach(cat => {
-      ['opening_amount', 'closing_amount', 'consumption_amount'].forEach(suf => {
+      ROLLUP_METRIC_SUFFIXES.forEach(suf => {
         const col = INVENTORY_ROLLUP_COLS.indexOf(`${cat}_${suf}`) + 1;
         sheet.getRange(2, col, outRows.length, 1).setNumberFormat(YEN_FORMAT);
       });
-      const rateCol = INVENTORY_ROLLUP_COLS.indexOf(`${cat}_cost_rate`) + 1;
-      sheet.getRange(2, rateCol, outRows.length, 1).setNumberFormat('0.0%');
     });
     subtotalRowIdxs.forEach(rowIdx => {
       sheet.getRange(rowIdx, 1, 1, INVENTORY_ROLLUP_COLS.length).setFontWeight('bold');
@@ -5889,15 +5902,26 @@ function buildInventoryRollup(periodLabel) {
   }
 
   const allIds = _allStoreIds_();
-  const missing = allIds.filter(id => !submitted[id]);
+  const missing = allIds.filter(id => !latestSubmitted[id]);
   const missingSheet = ss.getSheetByName(SHEET_INVENTORY_MISSING) || ss.insertSheet(SHEET_INVENTORY_MISSING);
   missingSheet.clearContents();
   missingSheet.getRange(1, 1, 1, 3).setValues([INVENTORY_MISSING_HEADERS_JA]);
   if (missing.length) {
-    missingSheet.getRange(2, 1, missing.length, 3).setValues(missing.map(id => [periodLabel, id, storeNames[id] || id]));
+    missingSheet.getRange(2, 1, missing.length, 3).setValues(missing.map(id => [periods[0], id, storeNames[id] || id]));
   }
 
-  return { ok: true, rows: outRows.length, missingStores: missing.length };
+  return { ok: true, periods: periods, rows: outRows.length, missingStores: missing.length };
+}
+
+// 毎朝8:30の日次処理(sendDailyOrderNotification)から呼ぶ。手動で実行してもよい。
+// 1月は、前年ファイルへの遅れた棚卸(12月分)も反映する。
+function runDailyInventoryRollup() {
+  const ym = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM');
+  const periods = [ym];
+  if (ym.slice(5) === '01') periods.unshift((Number(ym.slice(0, 4)) - 1) + '-12');
+  const results = periods.map(p => buildInventoryRollup(p));
+  console.log(JSON.stringify(results));
+  return results;
 }
 
 // 店舗タブ(buildStoreInventorySheet)の期間列は表示専用のプレーンテキストとして「2026年6月」のような
@@ -12000,6 +12024,7 @@ function sendDailyOrderNotification() {
   try { sendMachinePhotoReminder(); } catch (e) { console.error('sendMachinePhotoReminder error:', e.message); }
   try { notifyOverdueDeliveries_(); } catch (e) { console.error('notifyOverdueDeliveries_ error:', e.message); }
   try { notifyOverdueTransfers_(); } catch (e) { console.error('notifyOverdueTransfers_ error:', e.message); }
+  try { runDailyInventoryRollup(); } catch (e) { console.error('runDailyInventoryRollup error:', e.message); }
   // 「◯◯エリアにて発注依頼があります。」の毎朝のチャンネル通知は 2026-10-14 にやめた（全体の会話には不要）。
   // 発注依頼は入った時点で塩川用Botへ1:1で届く（_withAmazonOrderNotify_）
 }
