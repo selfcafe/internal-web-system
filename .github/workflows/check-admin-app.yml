@@ -1,0 +1,28 @@
+name: check admin app
+
+# 組織のGitHub Appで年次切り替えに必要な操作ができるかを確認する。本番のSecret/Variableは変更しない。
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: app
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+      - name: 年次切り替えに必要な操作ができるか
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh variable set APP_CHECK_DUMMY --repo "$REPO" --body ok
+          gh variable delete APP_CHECK_DUMMY --repo "$REPO"
+          gh secret set APP_CHECK_DUMMY --repo "$REPO" --body ok
+          gh secret delete APP_CHECK_DUMMY --repo "$REPO"
+          gh run list --repo "$REPO" --workflow deploy-gas.yml --limit 1
+          echo "- GitHub AppでのVariable/Secretの書き込み: OK" | tee -a "$GITHUB_STEP_SUMMARY"
