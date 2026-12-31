@@ -9380,7 +9380,8 @@ function openDeliveryMismatch(id) {
         return;
       }
       await _markDeliveredCore(id, override, r && r.delivered ? { duplicate: !!r.duplicate } : null);
-      if (r && r.keptRest) {
+      // サーバーが古い版でも残りが消えないように、残りの行は画面側でも足す(同じidなので二重にならない)
+      if (rest && !(r && r.duplicate)) {
         storeRows.push(rest); saveA(storeTab, storeRows); renderStore();
         const sz = _deliverySnooze(storeTab); sz[rest.id] = today();   // 今日は聞き直さない
         try { localStorage.setItem(_deliverySnoozeKey(storeTab), JSON.stringify(sz)); } catch (e) {}
