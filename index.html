@@ -11291,6 +11291,8 @@ function addCustomStore() {
       hidden = hidden.concat(apexHide);
     }
   }
+  // 東海エリア限定お菓子を扱うのは、ささしま・千種・神沢だけ(2026-12-31)。新しい店は最初から非表示。扱う店は「取扱商品」で表示にする
+  hidden = [...new Set(hidden.concat(PRODUCTS.filter(p => p.vendor === 'tokai_snack').map(p => p.name)))];
   setStoreProductConfig(id, hidden);
   document.querySelectorAll('#new-store-machines input[data-machine]').forEach(el => { el.checked = false; });
   document.getElementById('new-store-name').value = '';
