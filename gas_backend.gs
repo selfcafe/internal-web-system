@@ -907,7 +907,7 @@ function doPost(e) {
     else if (b.action === 'deleteLostItem')     result = deleteLostItem(b.id, b.imageUrl);
     else if (b.action === 'saveOrderImage')     result = saveOrderImage(b.imageBase64, b.imageMime, b.filename);
     else if (b.action === 'saveChecksheetData') result = saveChecksheetData(b.storeId, b.periodLabel, b.data);
-    else if (b.action === 'saveInventorySnapshot') result = saveInventorySnapshot(b.storeId, b.periodLabel, b.rows, b.remarks);
+    else if (b.action === 'saveInventorySnapshot') result = saveInventorySnapshot(b.storeId, b.periodLabel, b.rows, b.remarks, b.expiry);
     else if (b.action === 'recordInventoryDelivery') result = recordInventoryDelivery(b.storeId, _deliveryPeriod_(b.storeId, b.periodLabel, b.counting), b.product, b.qty);
     else if (b.action === 'recordInventoryTransfer') result = recordInventoryTransfer(b.managerId, b.fromStore, b.toStore, b.product, b.qty, b.note);
     else if (b.action === 'cancelInventoryTransfer') result = cancelInventoryTransfer(b.managerId, b.transferId);
@@ -4857,7 +4857,54 @@ function _recordInventoryCounted_(sheetId, storeId, periodLabel, at) {
   range.setValues([[storeId, periodLabel, at]]);
 }
 
-function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
+// 消費期限(2026-12-31)。メインのシートの「消費期限」タブに店舗×商品で1行。年で切り替わる棚卸ファイルには置かない
+const SHEET_EXPIRY = '消費期限';
+const EXPIRY_HEADERS = ['店舗ID', '店舗名', '商品名', '期限と個数', 'データ', '対象月', '更新日時'];
+function saveInventoryExpiry_(storeId, periodLabel, expiry, now) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    let sheet = ss.getSheetByName(SHEET_EXPIRY);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_EXPIRY, ss.getSheets().length);
+      sheet.appendRow(EXPIRY_HEADERS);
+      sheet.setFrozenRows(1);
+    }
+    const last = sheet.getLastRow();
+    const keys = last > 1 ? sheet.getRange(2, 1, last - 1, 3).getDisplayValues() : [];
+    const rowOf = {};
+    keys.forEach((k, i) => { rowOf[k[0] + '\t' + k[2]] = i + 2; });
+    const storeName = _storeNames_()[storeId] || storeId;
+    let next = last + 1;
+    expiry.forEach(e => {
+      if (!e || !e.product) return;
+      const items = (e.items || []).map(it => ({ d: String(it.d || ''), q: it.q === undefined || it.q === null ? '' : String(it.q) }));
+      const text = items.map(it => (it.d ? it.d.replace(/-/g, '/') : '日付なし') + (it.q !== '' ? ' ' + it.q + '個' : '')).join('、');
+      const row = rowOf[storeId + '\t' + e.product] || (rowOf[storeId + '\t' + e.product] = next++);
+      const range = sheet.getRange(row, 1, 1, EXPIRY_HEADERS.length);
+      range.setNumberFormat('@');
+      range.setValues([[storeId, storeName, e.product, text, JSON.stringify({ items: items, end: e.end === undefined ? '' : e.end }), periodLabel, now]]);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+function getInventoryExpiry_(storeId) {
+  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SHEET_EXPIRY);
+  const out = {};
+  if (!sheet || sheet.getLastRow() < 2) return out;
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, EXPIRY_HEADERS.length).getDisplayValues().forEach(v => {
+    if (v[0] !== storeId) return;
+    try {
+      const data = JSON.parse(v[4]);
+      out[v[2]] = { items: data.items || [], end: data.end, periodLabel: v[5], updatedAt: v[6] };
+    } catch (e) {}
+  });
+  return out;
+}
+
+function saveInventorySnapshot(storeId, periodLabel, rows, remarks, expiry) {
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
   const sheet = getInventorySheet(sheetId);
   ensureHeaders(sheet, INVENTORY_HEADERS_JA);
@@ -4956,6 +5003,13 @@ function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
   // キャッシュを無効化する(2026-08-01追加)。これを忘れると、直後にbuildStoreInventorySheetが
   // 別リクエストとして走った際に25秒以内は古いデータのままになってしまう
   _invalidateInventoryLogCache_(sheetId);
+  // 失敗しても棚卸の保存は止めない
+  if (expiry && expiry.length) {
+    try {
+      saveInventoryExpiry_(storeId, periodLabel, expiry, now);
+      return { ok: true, expiryUpdatedAt: now };
+    } catch (e) { console.error('saveInventoryExpiry_:', e); }
+  }
   return { ok: true };
 }
 
@@ -5465,6 +5519,8 @@ function getInventoryTabData(storeId, periodLabel, prevPeriodLabel) {
       cur: _inventoryCountedAt_(storeId, periodLabel),
     };
   } catch (e) { result.countedAtError = e.message; }
+  try { result.expiry = getInventoryExpiry_(storeId); }
+  catch (e) { result.expiryError = e.message; }
   return result;
 }
 
