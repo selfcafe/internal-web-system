@@ -4829,6 +4829,34 @@ function _matchingInventoryLogRowNumbers_(sheet, storeId, periodLabel, sheetId) 
 // 誤って新ファイルに書き込まれ、読み取り側(_inventorySheetIdForPeriod_経由で旧ファイルを見に行く)
 // と食い違って迷子になる欠陥があった。periodLabelを見て書き込み先を決めることで、切り替えの
 // タイミングに関わらず常に正しいファイルへ書き込まれるようにする。
+// 棚卸を最初に送った時刻(店舗×対象月)。デイリーカウントを「前回の棚卸から今回まで」で数える区切り(2026-12-31)。
+// inventory_log の更新日時は送り直すたびに変わるので、別のタブに最初の1回だけ控える。控えが無い月は更新日時を使う
+const SHEET_INV_COUNTED = 'inventory_counted_at';
+function _inventoryCountedRow_(sheetId, storeId, periodLabel) {
+  const sheet = SpreadsheetApp.openById(sheetId).getSheetByName(SHEET_INV_COUNTED);
+  if (!sheet || sheet.getLastRow() < 2) return null;
+  return sheet.getDataRange().getValues().slice(1).find(r =>
+    String(r[0]) === String(storeId) && _invMonthLabelStr(r[1], sheetId) === String(periodLabel)) || null;
+}
+function _inventoryCountedAt_(storeId, periodLabel) {
+  const hit = _inventoryCountedRow_(_inventorySheetIdForPeriod_(periodLabel), storeId, periodLabel);
+  if (hit) return hit[2] instanceof Date ? hit[2].toISOString() : String(hit[2]);
+  const times = getInventoryHistory(storeId, periodLabel).map(r => String(r.updated_at || '')).filter(Boolean).sort();
+  return times[0] || '';
+}
+function _recordInventoryCounted_(sheetId, storeId, periodLabel, at) {
+  if (_inventoryCountedRow_(sheetId, storeId, periodLabel)) return;
+  const ss = SpreadsheetApp.openById(sheetId);
+  let sheet = ss.getSheetByName(SHEET_INV_COUNTED);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_INV_COUNTED, ss.getSheets().length);
+    sheet.appendRow(['店舗ID', '対象月', '最初に送った時刻']);
+  }
+  const range = sheet.getRange(sheet.getLastRow() + 1, 1, 1, 3);
+  range.setNumberFormat('@');
+  range.setValues([[storeId, periodLabel, at]]);
+}
+
 function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
   const sheetId = _inventorySheetIdForPeriod_(periodLabel);
   const sheet = getInventorySheet(sheetId);
@@ -4862,6 +4890,14 @@ function saveInventorySnapshot(storeId, periodLabel, rows, remarks) {
   }
 
   if (rows && rows.length) {
+    // 失敗しても棚卸の保存は止めない
+    try {
+      const updIdx = INVENTORY_COLS.indexOf('updated_at');
+      const before = Object.values(existingByProduct)
+        .map(v => v[updIdx] instanceof Date ? v[updIdx].toISOString() : String(v[updIdx] || '')).filter(Boolean).sort();
+      _recordInventoryCounted_(sheetId || INVENTORY_SHEET_ID, storeId, periodLabel, before[0] || now);
+    } catch (e) { console.error('_recordInventoryCounted_:', e); }
+
     // remarksは店舗×期間で1つだけの値(全商品行に同じ値を複製する仕様)。今回の送信が空欄なら、
     // 既存行のうちどれか1つに残っている値を引き継ぐ(remarksを消した端末の送信で他端末の備考を消さない)
     const anyExisting = Object.values(existingByProduct)[0];
@@ -5420,6 +5456,15 @@ function getInventoryTabData(storeId, periodLabel, prevPeriodLabel) {
   catch (e) { result.deliveryManualError = e.message; }
   try { result.checksheet = getChecksheetData(storeId); }
   catch (e) { result.checksheetError = e.message; }
+  try {
+    const y = Number(String(prevPeriodLabel).slice(0, 4)), m = Number(String(prevPeriodLabel).slice(5, 7));
+    const prevPrevLabel = m === 1 ? (y - 1) + '-12' : y + '-' + ('0' + (m - 1)).slice(-2);
+    result.countedAt = {
+      prevPrev: _inventoryCountedAt_(storeId, prevPrevLabel),
+      prev: _inventoryCountedAt_(storeId, prevPeriodLabel),
+      cur: _inventoryCountedAt_(storeId, periodLabel),
+    };
+  } catch (e) { result.countedAtError = e.message; }
   return result;
 }
 

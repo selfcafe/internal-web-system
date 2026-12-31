@@ -2644,17 +2644,53 @@ function getInventoryDelivery(storeId, periodLabel, productName) {
   return (rec && rec.totals[productName]) || 0;
 }
 
-// デイリーカウント＝チェックシートの「補充」列（'prod:'+商品名）のその月の日別入力の合計。
+// 棚卸を最初に送った時刻(GASの inventory_counted_at)。storeId -> { periodLabel: {prevPrev, prev, cur} }
+const _inventoryCountedCache = {};
+function _inventoryCounted(storeId, periodLabel) {
+  return (_inventoryCountedCache[storeId] && _inventoryCountedCache[storeId][periodLabel]) || {};
+}
+function _ymd(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// デイリーカウント＝チェックシートの「補充」列（'prod:'+商品名）の、前回の棚卸から今回の棚卸までの合計
+// (2026-12-31。暦の月で区切ると、棚卸を早めた月の後の補充がどちらの月にも合わなかった)。
+// 前回の棚卸の時刻が無いときは、今まで通りその月の合計。棚卸した日の分は、入力した時刻が棚卸より後なら次の回。
 // 消費量との一致確認用の参考表示（閲覧のみ、2026-07-21に表示のみ復活。送信ブロックは復活させない）
 function getInventoryDailyCount(storeId, periodLabel, productName) {
-  const data = getChecksheetData(storeId, periodLabel);
+  const { prev, cur } = _inventoryCounted(storeId, periodLabel);
   const itemId = 'prod:' + productName;
   let sum = 0, has = false;
-  Object.values(data).forEach(dayData => {
+  const add = dayData => {
     const v = dayData[itemId];
     if (typeof v === 'number') { sum += v; has = true; }
+  };
+  if (!prev) {
+    Object.values(getChecksheetData(storeId, periodLabel)).forEach(add);
+    return has ? sum : '';
+  }
+  const from = new Date(prev), to = cur ? new Date(cur) : new Date();
+  const fromDay = _ymd(from), toDay = _ymd(to);
+  const [y, m] = periodLabel.split('-').map(Number);
+  const nextLabel = _ymd(new Date(y, m, 1)).slice(0, 7);
+  [_prevPeriodLabel(periodLabel), periodLabel, nextLabel].forEach(label => {
+    Object.entries(getChecksheetData(storeId, label)).forEach(([day, dayData]) => {
+      const at = Date.parse(dayData._enteredAt || '');
+      if (day < fromDay || (day === fromDay && !(at > from.getTime()))) return;
+      if (day > toDay || (day === toDay && cur && at > to.getTime())) return;
+      add(dayData);
+    });
   });
   return has ? sum : '';
+}
+// 今回と先月の、棚卸から棚卸までの日数。今回のほうが1割より長いときだけ返す(棚卸を早めた翌月)
+function _inventoryLongerDays(storeId, periodLabel) {
+  const { prevPrev, prev, cur } = _inventoryCounted(storeId, periodLabel);
+  if (!prev) return null;
+  const [y, m] = periodLabel.split('-').map(Number);
+  const prevFrom = prevPrev ? new Date(prevPrev) : new Date(y, m - 2, 1);
+  const prevDays = Math.round((new Date(prev) - prevFrom) / 86400000);
+  const days = Math.round(((cur ? new Date(cur) : new Date()) - new Date(prev)) / 86400000);
+  return prevDays > 0 && days > prevDays * 1.1 ? { curDays: days, prevDays } : null;
 }
 
 // 棚卸表タブを開いた時に必要な4種類のデータ（期首在庫の元になる前月履歴／当月納品自動＋手動／
@@ -2680,6 +2716,11 @@ async function loadInventoryTabData(storeId, periodLabel) {
     Object.entries((res.deliveryManual && res.deliveryManual.totals) || {}).forEach(([name, qty]) => { totals[name] = (totals[name] || 0) + Number(qty || 0); });
     if (!_inventoryDeliveryCache[storeId]) _inventoryDeliveryCache[storeId] = {};
     _inventoryDeliveryCache[storeId][periodLabel] = { totals, skipped: (res.deliveryManual && res.deliveryManual.skipped) || [] };
+    if (res.countedAtError) console.error('countedAt error:', res.countedAtError);
+    if (res.countedAt) {
+      if (!_inventoryCountedCache[storeId]) _inventoryCountedCache[storeId] = {};
+      _inventoryCountedCache[storeId][periodLabel] = res.countedAt;
+    }
     const csRows = res.checksheet || [];
     if (csRows.length) {
       const all = JSON.parse(localStorage.getItem(CHECKSHEET_DATA_KEY) || '{}');
@@ -2737,8 +2778,13 @@ function computeInventoryAnomaly(p, period, periodData) {
   const nums = { openStock, delivery: Number(delivery) || 0, endStock, consumption, prevRow };
   if (consumption < 0) return { flag: true, reason: 'negative', ...nums };
   const prevConsumption = getInventoryPrevConsumption(storeTab, period.label, p.name);
-  if (prevConsumption !== null && consumption - prevConsumption >= 1) {
-    return { flag: true, reason: 'increase', prevConsumption, ...nums };
+  if (prevConsumption !== null) {
+    // 期間が長い月は、1日あたりで先月と同じだけ使った場合の数を目安にする
+    const longer = _inventoryLongerDays(storeTab, period.label);
+    const expected = longer ? Math.round(prevConsumption * longer.curDays / longer.prevDays) : prevConsumption;
+    if (consumption - expected >= 1) {
+      return { flag: true, reason: 'increase', prevConsumption, expected, longer, ...nums };
+    }
   }
   return { flag: false };
 }
@@ -2749,7 +2795,7 @@ function _inventoryAnomalyShort(p, a) {
   const u = _inventoryAnomalyUnit(p);
   return a.reason === 'negative'
     ? `在庫が${-a.consumption}${u}多い`
-    : `先月より${a.consumption - a.prevConsumption}${u}多く減っている`;
+    : `先月より${a.consumption - a.expected}${u}多く減っている`;
 }
 function _inventoryAnomalyHtml(p, a) {
   const u = esc(_inventoryAnomalyUnit(p));
@@ -2763,7 +2809,9 @@ function _inventoryAnomalyHtml(p, a) {
     example = '例：11/20に届いた分の納品済みを押し忘れた';
   } else {
     title = `${name}の減り方がいつもより多いです`;
-    calc = `月初の在庫 ${b(a.openStock)} ＋ 今月届いた分 ${b(a.delivery)} − 今の在庫 ${b(a.endStock)} ＝ 今月使った数 ${b(a.consumption)}<br>先月使った数は ${b(a.prevConsumption)} なので、<b>${esc(a.consumption - a.prevConsumption)}${u}多く</b>減っています。`;
+    calc = `月初の在庫 ${b(a.openStock)} ＋ 今月届いた分 ${b(a.delivery)} − 今の在庫 ${b(a.endStock)} ＝ 今月使った数 ${b(a.consumption)}<br>${a.longer
+      ? `先月使った数は ${b(a.prevConsumption)}（${a.longer.prevDays}日分）です。今回は${a.longer.curDays}日分なので目安は ${b(a.expected)} ですが、それより<b>${esc(a.consumption - a.expected)}${u}多く</b>減っています。`
+      : `先月使った数は ${b(a.prevConsumption)} なので、<b>${esc(a.consumption - a.expected)}${u}多く</b>減っています。`}`;
     causes = ['お客様が多く、よく売れた', '処分した分を「処分数量」に入れていない', '今の在庫を数え間違えている'];
     example = '例：イベントで来店が多かった、期限切れで3つ処分した';
   }
@@ -2779,9 +2827,31 @@ async function goToInventoryConfirm() {
   // 期末在庫が空の品があれば確認画面へ進まない(2026-11-12。送信時(_submitInventoryInner)と同じ判定)
   const period = getInventoryCountPeriod();
   if (!_alertInventoryBlanks(period, getInventoryPeriodData(storeTab, period.label))) return;
+  if (!(await askReplenishDone())) {
+    checksheetActiveCategory = 'daily_count';
+    switchPartnerTab('checksheet');
+    return;
+  }
   _countingPeriodLabel = period.label;
   try { await askOverdueDeliveries(true); } finally { _countingPeriodLabel = null; }
   inventoryStep = 'confirm'; renderInventory();
+}
+// 棚卸の前に「補充→棚卸」の順を確かめる(2026-12-31)。棚卸の後に補充すると、その分が次の回に入らないため
+function askReplenishDone() {
+  if (sessionStorage.getItem('onboarding') === '1') return Promise.resolve(true);
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.id = 'replenish-ask-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:24px 12px';
+    ov.innerHTML = `<div style="background:white;border-radius:12px;max-width:420px;width:100%;padding:20px 18px;box-shadow:0 10px 30px rgba(0,0,0,.25)">
+      <div style="font-size:17px;font-weight:700;color:#c2410c;margin-bottom:8px">今日の補充は終わりましたか？</div>
+      <div style="font-size:13.5px;color:#475569;line-height:1.7;margin-bottom:14px">補充を入力して保存してから、棚卸をしてください。</div>
+      <button data-done="1" style="width:100%;padding:12px;margin-bottom:8px;background:#22703d;color:white;border:none;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;font-family:inherit">終わった（棚卸へ進む）</button>
+      <button data-done="" style="width:100%;padding:12px;background:white;color:#334155;border:1px solid #cbd5e1;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;font-family:inherit">まだ（補充を入力する）</button>
+    </div>`;
+    ov.querySelectorAll('button[data-done]').forEach(b => b.onclick = () => { ov.remove(); resolve(!!b.dataset.done); });
+    document.body.appendChild(ov);
+  });
 }
 // 期末在庫が空欄の品があれば知らせて false を返す。空欄は月初発注の計算から外れ、本当は0の品が発注されなくなるため
 function _alertInventoryBlanks(period, periodData) {
@@ -3053,7 +3123,7 @@ function renderInventoryConfirmScreen(wrap, allProducts, period, periodData) {
         <td data-label="${COLS[3]}" style="padding:5px 6px;text-align:right;white-space:nowrap;font-size:11.5px">${endStock === '' ? '―' : esc(endStock)}</td>
         <td data-label="${COLS[4]}" style="${consumptionCellStyle}">${consumption === '' ? '―' : esc(consumption)}</td>
         <td data-label="${COLS[5]}" style="padding:5px 6px;text-align:right;white-space:nowrap;font-size:11.5px;background:#f6f7f1" title="消費期限切れ等で処分した数量">${disposedQty === '' ? '―' : esc(disposedQty)}</td>
-        <td data-label="${COLS[6]}" style="${dailyCountCellStyle}" title="チェックシートの補充数量の月間合計（閲覧のみ）">
+        <td data-label="${COLS[6]}" style="${dailyCountCellStyle}" title="前回の棚卸から今回までの、チェックシートの補充数量の合計（閲覧のみ）">
           ${!tracked ? '<span style="color:#bbb;font-size:11px">対象外</span>' : (dailyCount === '' ? '―' : esc(dailyCount))}
         </td>
       </tr>`;
@@ -3108,7 +3178,7 @@ function renderInventoryConfirmScreen(wrap, allProducts, period, periodData) {
           <th style="padding:5px 6px;font-size:11px;text-align:right;white-space:nowrap">${COLS[3]}</th>
           <th style="padding:5px 6px;font-size:11px;text-align:right;white-space:nowrap">${COLS[4]}</th>
           <th style="padding:5px 6px;font-size:11px;text-align:right;white-space:nowrap" title="消費期限切れ等で処分した数量">${COLS[5]}</th>
-          <th style="padding:5px 6px;font-size:11px;text-align:right;white-space:nowrap" title="チェックシートの補充数量の月間合計（閲覧のみ）">${COLS[6]}</th>
+          <th style="padding:5px 6px;font-size:11px;text-align:right;white-space:nowrap" title="前回の棚卸から今回までの、チェックシートの補充数量の合計（閲覧のみ）">${COLS[6]}</th>
         </tr></thead>
         <tbody>${bodyRows}</tbody>
       </table>
@@ -3235,6 +3305,8 @@ async function _submitInventoryInner() {
     // 「✓送信しました」表示を一瞬見せた後に行う
     const toast = document.getElementById('inventory-toast');
     if (toast) { toast.style.display=''; toast.textContent = `✓ ${period.month}月分の棚卸をスプレッドシートに送信しました`; }
+    const counted = _inventoryCounted(storeTab, period.label);
+    if (!counted.cur) (_inventoryCountedCache[storeTab] = _inventoryCountedCache[storeTab] || {})[period.label] = { ...counted, cur: new Date().toISOString() };
     return true;
   } catch(e) {
     console.error('saveInventorySnapshot error:', e);
