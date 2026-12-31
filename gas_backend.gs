@@ -1076,7 +1076,8 @@ function _provisionDeliveryHistorySheet_() {
 
 // 棚卸集計スプレッドシートの年次切り替え自動化用(2026-09-12、[[feature_inventory_year_rollover]]参照)。
 // _provisionDeliveryHistorySheet_と全く同じ手法——この実行アカウント(selfcafe001@gmail.com)の
-// 所有として新規作成するため、追加の共有設定なしで直ちに読み書きできる。この関数はスプレッドシートを
+// 所有として新規作成するため、GASからは直ちに読み書きできる。人や他の自動処理が開けるように、前の年の
+// ファイルの編集者を引き継ぐ(2026年→2027年の切り替えでは引き継がれず、持ち主しか開けなかった)。この関数はスプレッドシートを
 // 用意するところまでだけを担当し、INVENTORY_SHEET_ID自体の切り替え(GitHub Secrets更新・再デプロイ)は
 // 別途(rollover-inventory-year.ymlワークフロー側)で行う。
 // ?action=provisionNewInventorySheet&label=2027 で実行。既に同名のファイルが無いか確認してから
@@ -1087,10 +1088,26 @@ function provisionNewInventorySheet(label) {
   const existing = DriveApp.getFilesByName(name);
   if (existing.hasNext()) {
     const f = existing.next();
-    return { ok: true, alreadyExisted: true, spreadsheetId: f.getId(), url: f.getUrl() };
+    return Object.assign({ ok: true, alreadyExisted: true, spreadsheetId: f.getId(), url: f.getUrl() }, _copyInventoryEditors_(f.getId()));
   }
   const ss = SpreadsheetApp.create(name);
-  return { ok: true, alreadyExisted: false, spreadsheetId: ss.getId(), url: ss.getUrl() };
+  return Object.assign({ ok: true, alreadyExisted: false, spreadsheetId: ss.getId(), url: ss.getUrl() }, _copyInventoryEditors_(ss.getId()));
+}
+
+// 今の棚卸ファイル(INVENTORY_SHEET_ID)の編集者を新しいファイルにも付ける。「リンクを知っている全員」は引き継がない。
+// 戻り値は公開リポジトリのActionsログに出るので、メールアドレスは含めず件数だけ返す。
+function _copyInventoryEditors_(newId) {
+  let shared = 0, shareFailed = 0;
+  try {
+    const target = DriveApp.getFileById(newId);
+    DriveApp.getFileById(INVENTORY_SHEET_ID).getEditors().forEach(u => {
+      try { target.addEditor(u.getEmail()); shared++; } catch (e) { shareFailed++; console.error('addEditor failed:', e.message); }
+    });
+  } catch (e) {
+    console.error('_copyInventoryEditors_ error:', e.message);
+    shareFailed++;
+  }
+  return { shared: shared, shareFailed: shareFailed };
 }
 
 // bug_reports/bug_report_commentsをメインのSHEET_IDから分離するための一度きりの移行用関数
