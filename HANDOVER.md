@@ -11,7 +11,7 @@
 1. **アカウントと権限を受け取る**(2章): GitHubの`selfcafe`組織、Googleアカウント`selfcafe001@gmail.com`、LINE WORKS、Firebase。
 2. **ファイルの場所を確認する**(1-2): [URL一覧のドキュメント](https://docs.google.com/document/d/14P5jF1IsI7KjiGrYHwCdAGxEYXHI_UadEg8X7Z1BQCg/edit)と、[ファイル一式のフォルダ](https://drive.google.com/drive/folders/1clucdJh7gXCgML8HoC2Ol5xrvLuXx-98)を開けるか確かめる。
 3. **前任者PCは不要です**(4-1章): 2026-10-12に前任者PCのタスクをすべて止め、社内ポータルはクラウドだけで動いています。ステラ売上の取り込みは停止中です。
-4. **年次切り替えの定期実行を登録し直す**(2章・CLAUDE.md 5章): 前任者のClaudeアカウントに登録されています。次回の実行は2027-01-01です。
+4. **年次切り替えの定期実行を確認する**(2章・CLAUDE.md 5章): セルフカフェのClaudeアカウントに登録されています(2026-12-31確認)。鍵は組織のGitHub App `selfcafe-rollover`で、Actions →「check admin app」で使えるか確認できます。
 5. **残っている課題を把握する**(4章): 優先度の高い順に並べています。
 
 ---
@@ -121,7 +121,7 @@ URLがすでにコード内で公開されているもの:
 | LINE WORKS | 在庫差異検知Bot(表示名「佐藤テスト」)・バグ報告Bot「バグ報告（社内ポータル）」・発注/勤怠通知 | 管理者コンソールとDeveloper Consoleの両方の権限が必要。在庫差異検知Botは試作時の名前のままなので、引き継ぎ時に改名してよい |
 | Firebase | リアルタイム同期用。セキュリティルールはFirebaseコンソール側にのみある | リポジトリには含まれない |
 | 前任者PC | なし(タスクは2026-10-12にすべて無効化) | ステラ取り込みを再開する場合だけ必要(4-1・5章) |
-| Claude Codeの定期実行(1/1の棚卸年次切り替え) | 前任者のClaudeアカウントに登録されている | [CLAUDE.md 5章](CLAUDE.md)。アカウントを移すなら登録し直し |
+| Claude Codeの定期実行(1/1の棚卸年次切り替え) | セルフカフェのClaudeアカウントに登録(2026-12-31確認)。鍵は組織のGitHub App `selfcafe-rollover`、デプロイ用のGoogle認証もセルフカフェ | [CLAUDE.md 5章](CLAUDE.md) |
 
 ## 3. いま動いている自動処理
 
