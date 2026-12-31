@@ -4556,6 +4556,11 @@ function reportDeliveryMismatch(storeId, b) {
     if (!duplicate && b.periodLabel && b.row.product && pieces > 0) recordInventoryDelivery(storeId, _deliveryPeriod_(storeId, b.periodLabel, b.counting), b.row.product, pieces);
     delivered = true;
   }
+  // 分けて届く(2026-12-31): 届いた分を納品済みにして、残りを「発注済み」の行で残す。本部へは知らせない
+  if (delivered && b.rest && b.rest.id) {
+    if (!duplicate) upsertOrderRows(storeId, [Object.assign({}, b.rest, { store_id: storeId })]);
+    return { ok: true, delivered, duplicate, keptRest: !duplicate };
+  }
   const clip = v => String(v == null ? '' : v).slice(0, 200);
   const lines = ['【届いた数が違う】' + (_storeNames_()[storeId] || storeId),
     '商品: ' + clip(b.product),
@@ -11944,6 +11949,17 @@ function _overdueDeliveryRows_(asOf) {
     return Object.assign({}, r, { _due: due, _notifyFrom: addDays(due, DELIVERY_OVERDUE_NOTIFY_DAYS) });
   }).filter(r => r._notifyFrom <= asOf);
 }
+// 塩川用Botの通知先の表の「発注グループ」へ送る(Bot側の窓口は orderReminder)
+function _sendToOrderGroup_(text) {
+  const props = PropertiesService.getScriptProperties();
+  const url = props.getProperty('GBP_PHOTO_BOT_URL'), apiKey = props.getProperty('GBP_PHOTO_BOT_API_KEY');
+  if (!url || !apiKey) return false;
+  try {
+    const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ action: 'orderReminder', apiKey, text }) });
+    return !!JSON.parse(res.getContentText()).ok;
+  } catch (e) { console.warn('発注グループへ送れませんでした: ' + e.message); return false; }
+}
 function notifyOverdueDeliveries_() {
   const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
   const rows = _overdueDeliveryRows_(today);
@@ -11959,7 +11975,9 @@ function notifyOverdueDeliveries_() {
         '（発注 ' + _dateStr(r.order_date) + '／' + (_dateStr(r.delivery_date) ? '納品予定 ' + _dateStr(r.delivery_date) : '納品予定日なし') + '）'));
     lines.push('');
   });
-  sendBugReportToOwnerBot_(lines.join('\n').slice(0, 1900));
+  // 送り先は発注グループ(2026-12-31)。受け取られなかったときは今までの塩川用Botへ
+  const text = lines.join('\n').slice(0, 1900);
+  if (!_sendToOrderGroup_(text)) sendBugReportToOwnerBot_(text);
   return { ok: true, count: rows.length, stores: Object.keys(by).length };
 }
 

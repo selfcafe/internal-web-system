@@ -9314,6 +9314,12 @@ function _orderedQtyOf(row) {
   if (fr) return { qty: fr.pieces, mode: 'piece', unit: fr.unit };
   return { qty, mode, unit: mode === 'case' ? 'ケース' : (p.unit || row.unit || '個') };
 }
+// 分けて届くときの「残り」の行。発注日はそのままで、数は残りの分。月初発注の作り直しで消されないよう group_id を分ける
+function _deliveryRestRow(row, o, n) {
+  const rest = Math.round((Number(o.qty) - n) * 100) / 100;
+  return { ...row, id: row.id + '_r' + Date.now().toString(36), groupId: 'rest_' + row.id, actualQty: rest, actualUnitMode: o.mode, locked: true, isNew: false,
+    note: (row.note ? row.note + '\n' : '') + `【分けて届く残り】発注 ${o.qty}${o.unit}のうち ${n}${o.unit} は届いた` };
+}
 // 届いた数を入れてもらう。送ったら true、やめたら false
 function openDeliveryMismatch(id) {
   const row = storeRows.find(r => r.id === id); if (!row) return Promise.resolve(false);
@@ -9334,25 +9340,31 @@ function openDeliveryMismatch(id) {
       <label style="font-size:14px;font-weight:700">メモ（あれば）</label>
       <textarea id="dm-note" rows="2" placeholder="例：箱がつぶれていた／違う商品が入っていた" style="width:100%;box-sizing:border-box;font-size:14px;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin:4px 0 8px;font-family:inherit"></textarea>
       <div id="dm-msg" style="font-size:13px;color:#dc2626;min-height:18px;margin-bottom:6px"></div>
-      <div style="font-size:12px;color:#64748b;margin-bottom:10px">送ると本部に知らせ、届いた数で「納品済み」になります。足りない分は本部が確認します。</div>
-      <div style="display:flex;gap:8px">
-        <button id="dm-send" style="flex:1;padding:11px;background:#b91c1c;color:white;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit">本部に送る</button>
+      <div id="dm-help" style="font-size:12px;color:#64748b;line-height:1.7;margin-bottom:10px">足りないときは、残りが後で届くかを選んでください。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="dm-rest" style="flex:1 1 100%;padding:11px;background:#22703d;color:white;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit">残りは後で届く</button>
+        <button id="dm-send" style="flex:1;padding:11px;background:#b91c1c;color:white;border:none;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit">これで全部（本部に知らせる）</button>
         <button id="dm-cancel" style="flex:1;padding:11px;background:white;color:#334155;border:1px solid #cbd5e1;border-radius:8px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit">やめる</button>
       </div></div>`;
     document.body.appendChild(ov);
     const close = ok => { ov.remove(); resolve(ok); };
     const msg = ov.querySelector('#dm-msg');
     ov.querySelector('#dm-cancel').onclick = () => close(false);
-    ov.querySelector('#dm-send').onclick = async () => {
+    const restBtn = ov.querySelector('#dm-rest');
+    // 多く届いたときは「残り」が無いので出さない
+    ov.querySelector('#dm-qty').oninput = e => { restBtn.style.display = Number(e.target.value) > Number(o.qty) ? 'none' : ''; };
+    const submit = async keepRest => {
       const raw = ov.querySelector('#dm-qty').value.trim();
       const n = Number(raw);
       if (raw === '' || Number.isNaN(n) || n < 0) { msg.textContent = '届いた数を入れてください'; return; }
       if (n === 0) { msg.textContent = '1つも届いていないときは「やめる」を押して、届くのを待ってください'; return; }
       if (n === Number(o.qty)) { msg.textContent = '発注した数と同じです。「納品済み」を押してください'; return; }
       const memo = ov.querySelector('#dm-note').value.trim();
-      const btn = ov.querySelector('#dm-send');
+      if (keepRest && n > Number(o.qty)) { msg.textContent = '発注した数より多いときは「これで全部」を押してください'; return; }
+      const btn = ov.querySelector(keepRest ? '#dm-rest' : '#dm-send');
       btn.disabled = true; btn.style.opacity = '.6'; msg.style.color = '#475569'; msg.textContent = '送っています…';
-      const add = `【届いた数が違う】発注 ${o.qty}${o.unit}／届いた ${n}${o.unit}` + (memo ? `（${memo}）` : '');
+      const rest = keepRest ? _deliveryRestRow(row, o, n) : null;
+      const add = keepRest ? `【分けて届いた】発注 ${o.qty}${o.unit}／今回 ${n}${o.unit}` + (memo ? `（${memo}）` : '') : `【届いた数が違う】発注 ${o.qty}${o.unit}／届いた ${n}${o.unit}` + (memo ? `（${memo}）` : '');
       const override = { actualQty: n, actualUnitMode: o.mode, note: (row.note ? row.note + '\n' : '') + add };
       // 2026-12-14〜: 知らせると同時にサーバーで納品済みにする(連絡だけ届いて納品済みが抜けないように)
       const dRow = { ...row, ...override };
@@ -9360,7 +9372,7 @@ function openDeliveryMismatch(id) {
       try {
         r = await gasPost('reportDeliveryMismatch', { storeId: storeTab, product: label,
           ordered: `${o.qty} ${o.unit}`, delivered: `${n} ${o.unit}`, orderDate: row.orderDate || '', requestDate: row.requestDate || '', note: memo,
-          row: _rowToDb(dRow, storeTab), pieces: deliveredPiecesForRow(dRow), periodLabel: _countingPeriodLabel || getInventoryPeriod(new Date()).label, counting: !!_countingPeriodLabel });
+          rest: rest ? _rowToDb(rest, storeTab) : null, row: _rowToDb(dRow, storeTab), pieces: deliveredPiecesForRow(dRow), periodLabel: _countingPeriodLabel || getInventoryPeriod(new Date()).label, counting: !!_countingPeriodLabel });
         if (r && r.error) throw new Error(r.error);
       } catch (e) {
         btn.disabled = false; btn.style.opacity = ''; msg.style.color = '#dc2626';
@@ -9368,9 +9380,16 @@ function openDeliveryMismatch(id) {
         return;
       }
       await _markDeliveredCore(id, override, r && r.delivered ? { duplicate: !!r.duplicate } : null);
-      alert('本部に送りました。届いた数で「納品済み」にしました。');
+      if (r && r.keptRest) {
+        storeRows.push(rest); saveA(storeTab, storeRows); renderStore();
+        const sz = _deliverySnooze(storeTab); sz[rest.id] = today();   // 今日は聞き直さない
+        try { localStorage.setItem(_deliverySnoozeKey(storeTab), JSON.stringify(sz)); } catch (e) {}
+        alert(`${n}${o.unit}を「納品済み」にしました。残り ${rest.actualQty}${o.unit} は発注中に残しています。届いたら「納品済み」を押してください。`);
+      } else alert('本部に送りました。届いた数で「納品済み」にしました。');
       close(true);
     };
+    ov.querySelector('#dm-send').onclick = () => submit(false);
+    restBtn.onclick = () => submit(true);
     setTimeout(() => ov.querySelector('#dm-qty')?.focus(), 50);
   });
 }
