@@ -699,6 +699,7 @@ function doGet(e) {
     if (_denied) return json(_denied);
     const _auth = e.parameter.__auth;
     _ensureAmazonMailTrigger_();   // Amazon の配送メールを読むトリガー（6時間に1回だけ確かめる）
+    _ensureAmazonListTrigger_();   // Amazon 発注リストのチェックを読むトリガー
     let result;
     if      (a === '_peekMainSheetTabByGid') result = _peekMainSheetTabByGid_(Number(e.parameter.gid), Number(e.parameter.rows) || 5);
     else if (a === '_listTriggers') result = _listTriggers_();
@@ -8772,18 +8773,21 @@ function buildAmazonList(periodLabel) {
   const ss = SpreadsheetApp.openById(sheetId);
   const title = `Amazon発注 ${_periodLabelJa_(periodLabel)}分`;
   let sh = ss.getSheetByName(title);
-  const done = {};
+  const done = {}, registered = {};
   if (sh && sh.getLastRow() > 2) {
-    sh.getRange(3, 1, sh.getLastRow() - 2, 6).getValues().forEach(v => { if (v[5] === true) done[v[0] + '|' + v[1]] = true; });
+    sh.getRange(3, 1, sh.getLastRow() - 2, 8).getDisplayValues().forEach(v => {
+      if (v[5] === 'TRUE') done[v[0] + '|' + v[1]] = true;
+      if (v[7]) registered[v[0] + '|' + v[1]] = v[7];
+    });
   }
   if (!sh) sh = ss.insertSheet(title);
   sh.clear();
-  sh.getRange(1, 1).setValue(`${title}（棚卸が出るたびに自動で作り直します。注文したら「注文済み」にチェック）`).setFontWeight('bold');
-  const head = ['店舗', '商品', '発注数(個)', 'Amazonで注文する数', '商品ページ', '注文済み', '差し引いた届いていない発注(個)'];
+  sh.getRange(1, 1).setValue(`${title}（棚卸が出るたびに自動で作り直します。注文したら「注文済み」にチェック→発注タブに「発注済み」で入ります）`).setFontWeight('bold');
+  const head = ['店舗', '商品', '発注数(個)', 'Amazonで注文する数', '商品ページ', '注文済み', '差し引いた届いていない発注(個)', AMAZON_LIST_REG_HEAD];
   sh.getRange(2, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#d9ead3');
   if (items.length) {
     const rows = items.map(it => [it.store, it.product, it.qty, it.packs,
-      it.url ? `=HYPERLINK("${_amazonUrl_(it.url)}","Amazonで開く")` : '（URL未登録）', !!done[it.store + '|' + it.product], it.onOrder || '']);
+      it.url ? `=HYPERLINK("${_amazonUrl_(it.url)}","Amazonで開く")` : '（URL未登録）', !!done[it.store + '|' + it.product], it.onOrder || '', registered[it.store + '|' + it.product] || '']);
     sh.getRange(3, 1, rows.length, head.length).setValues(rows);
     sh.getRange(3, 6, rows.length, 1).insertCheckboxes();
     rows.forEach((row, k) => { if (row[5]) sh.getRange(3 + k, 6).check(); });
@@ -8793,6 +8797,80 @@ function buildAmazonList(periodLabel) {
   sh.setFrozenRows(2);
   sh.autoResizeColumns(1, head.length);
   return { ok: true, sheet: title, items: items.length, stores: Object.keys(items.reduce((m, it) => (m[it.sid] = 1, m), {})).length };
+}
+
+// ===== Amazon の買い物リストの「注文済み」→ 発注タブ(2026-12-31) =====
+// チェックした品を、その日を発注日にした「発注済み」の行として発注タブへ入れる(店は「納品済み」を押すだけ)。外すと、納品前の行は消す。
+// H列に登録した日を残し、納品済みになって行が消えた後に作り直さない。group_id を monthly_…_<月> にして、同じ月のリストの
+// 作り直しで「届いていない発注」として差し引かれないようにする(差し引くとチェックした品がリストから消える)
+const AMAZON_LIST_REG_HEAD = '発注タブに登録した日';
+function syncAmazonListChecks_(sh) {
+  const m = /^Amazon発注 (\d{4})年(\d{1,2})月分$/.exec(sh.getName());
+  if (!m || sh.getLastRow() < 3) return { added: 0, removed: 0 };
+  const period = m[1] + '-' + ('0' + m[2]).slice(-2);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    sh.getRange(2, 8).setValue(AMAZON_LIST_REG_HEAD);
+    const values = sh.getRange(3, 1, sh.getLastRow() - 2, 8).getDisplayValues();
+    const names = _storeNames_();
+    const idOf = {};
+    Object.keys(names).forEach(id => { idOf[names[id]] = id; });
+    const meta = _productMeta_();
+    const all = _settingJson_('all_products', []);
+    const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    const add = {}, addRows = [], removeIds = [], removeRows = [];
+    values.forEach((v, i) => {
+      const sid = idOf[v[0]], product = v[1], checked = v[5] === 'TRUE', done = v[7];
+      if (!sid || !product || checked === !!done) return;
+      const p = all.find(x => x && x.name === product) || {};
+      const id = 'amz_' + period + '_' + sid + '_' + (p.code || product);
+      if (!checked) { removeIds.push(id); removeRows.push(i + 3); return; }
+      const info = meta[product] || {};
+      (add[sid] = add[sid] || []).push({ id, product, label: p.label || product, qty: Number(v[2]), unit: p.unit || '', unitPrice: info.price || 0,
+        portalCode: String(p.code || ''), vendor: info.vendor || '', caseOnly: !!info.caseOnly, casePieces: info.casePieces || 0 });
+      addRows.push(i + 3);
+    });
+    Object.keys(add).forEach(sid => {
+      _registerOrderedRows_(sid, add[sid], 'Amazon発注リスト', '', { groupId: 'monthly_amazon_' + sid + '_' + period });
+    });
+    addRows.forEach(r => sh.getRange(r, 8).setNumberFormat('@').setValue(today));
+    if (removeIds.length) {
+      deleteOrderRows(removeIds);   // 納品済みの行はもう発注タブに無いので、消えるのは納品前の分だけ
+      removeRows.forEach(r => sh.getRange(r, 8).setValue(''));
+      _pingOrdersUpdated_('gas-amazon-list');
+    }
+    return { added: addRows.length, removed: removeRows.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+// 棚卸集計スプレッドシートの編集トリガー(人がチェックを入れた・外したときに動く)
+function onAmazonListEdit(e) {
+  const range = e && e.range;
+  if (!range || range.getColumn() > 6 || range.getLastColumn() < 6) return;
+  const sh = range.getSheet();
+  if (!/^Amazon発注 /.test(sh.getName())) return;
+  syncAmazonListChecks_(sh);
+}
+function _ensureAmazonListTrigger_() {
+  const cache = CacheService.getScriptCache();
+  const key = 'amz_list_trigger_' + String(INVENTORY_SHEET_ID).slice(-12);   // 年でファイルが替わったら付け直す
+  if (cache.get(key)) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const mine = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'onAmazonListEdit');
+    if (!mine.some(t => t.getTriggerSourceId() === INVENTORY_SHEET_ID)) {
+      mine.forEach(t => ScriptApp.deleteTrigger(t));
+      ScriptApp.newTrigger('onAmazonListEdit').forSpreadsheet(INVENTORY_SHEET_ID).onEdit().create();
+      // 付けたことがシートで分かるように、登録日の見出しを入れる
+      SpreadsheetApp.openById(INVENTORY_SHEET_ID).getSheets().filter(s => /^Amazon発注 /.test(s.getName()))
+        .forEach(s => s.getRange(2, 8).setValue(AMAZON_LIST_REG_HEAD));
+    }
+    cache.put(key, '1', 6 * 3600);
+  } catch (e) { console.warn('Amazon発注リストのトリガーを確かめられませんでした: ' + e.message); }
+  finally { lock.releaseLock(); }
 }
 
 // 棚卸完了(index.htmlの_submitInventoryInner)からbuildStoreInventorySheetと同じタイミングで呼ばれる(2026-08-23〜)。
