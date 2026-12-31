@@ -120,6 +120,8 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 
 **年次切り替えの鍵(2026-12-31変更)**: 個人トークンをやめ、組織所有のGitHub App `selfcafe-rollover`(App ID 6481819、internal-web-systemのみにインストール、Actions/Secrets/VariablesがRead and write)の短時間トークンを使う。登録先はVariable `ADMIN_APP_ID`とSecret `ADMIN_APP_PRIVATE_KEY`。秘密鍵に期限は無く、作り直しは組織のSettings → Developer settings → GitHub Apps → selfcafe-rollover → Credentials → Key pairs。確認はActions →「check admin app」→ Run workflow(本番の値は変えない)。以下の`SECRETS_ADMIN_TOKEN`の説明は旧方式で、このSecretは戻す場合の予備として残している(2027-01-01の切り替え成功を確認後に削除してよい)。
 
+**担当者交代時の依存関係(2026-12-31ユーザー確認)**: 自動起動ルーティンのClaudeアカウントと、デプロイに使うGoogle認証の持ち主はどちらもセルフカフェ。`selfcafe`組織の管理者は前任者以外にもいる。
+
 **`SECRETS_ADMIN_TOKEN`について**: 上記2・3はGitHub Secrets/Variablesの書き換えを伴うが、既定の`GITHUB_TOKEN`にはこの権限が無いため、`gh` CLI操作用のPAT(`repo`+`workflow`スコープ、`Created-by-Luna`アカウントのもの)を新規Secretとして保存し使っている。**これは`CLASP_CREDENTIALS`より強い権限(リポジトリ全体のSecrets/Variables操作権)を持つため、取り扱いに注意すること。**
 
 **鍵の実体と確認方法(2026-12-31)**: 登録日時は2026-09-12 18:36:51(JST)。上の「PAT」の実体は`gh` CLIログインのOAuthトークンで、固定の有効期限は無く、「Personal access tokens」の一覧には出ない(Settings → Applications → Authorized OAuth Apps の「GitHub CLI」。ここでRevokeすると使えなくなる)。今も使えるかは、どのPCからでもブラウザで Actions →「check secrets admin token」→ Run workflow で確認できる(本番のSecret/Variableは変更しない)。
