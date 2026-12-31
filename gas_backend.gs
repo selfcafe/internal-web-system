@@ -465,7 +465,7 @@ const AUTH_STORE_ACTIONS = [
   'getInventoryDeliveryAuto', 'getInventoryDeliveryManual', 'getInventoryTabData', 'getInventoryTransfers',
   'getAttendance', 'getLeaveRequests', 'getAttendanceTabData', 'getDeliveryHistory', 'getMachinePhotoHistory',
   'getBugReports', 'getAnnouncements', 'buildStoreInventorySheet', 'buildStockCheckMonthly', 'processMonthlyReorder',
-  'saveOrders', 'upsertOrders', 'saveChecksheetData', 'saveInventorySnapshot', 'recordInventoryDelivery',
+  'saveOrders', 'upsertOrders', 'saveChecksheetData', 'saveInventorySnapshot', 'saveInventoryExpiryFromDevice', 'recordInventoryDelivery',
   'checkWaterStockMismatch', 'saveAttendance', 'setAttendanceStartTime', 'saveLeaveRequest', 'saveDeliveryHistory', 'clearDeliveryHistory', 'reportDeliveryMismatch',
   'saveMachinePhotoSet', 'submitBugReport', 'addBugReportComment', 'saveLostItem',
   'recordInventoryTransfer', 'cancelInventoryTransfer', 'sendInventoryTransfer', 'receiveInventoryTransfer', 'cancelSentInventoryTransfer', 'getIncomingTransfers', 'getMeterReadings', 'saveMeterReading', 'getMeterReportInfo',
@@ -907,6 +907,7 @@ function doPost(e) {
     else if (b.action === 'deleteLostItem')     result = deleteLostItem(b.id, b.imageUrl);
     else if (b.action === 'saveOrderImage')     result = saveOrderImage(b.imageBase64, b.imageMime, b.filename);
     else if (b.action === 'saveChecksheetData') result = saveChecksheetData(b.storeId, b.periodLabel, b.data);
+    else if (b.action === 'saveInventoryExpiryFromDevice') result = saveInventoryExpiryFromDevice(b.storeId, b.periodLabel, b.expiry);
     else if (b.action === 'saveInventorySnapshot') result = saveInventorySnapshot(b.storeId, b.periodLabel, b.rows, b.remarks, b.expiry);
     else if (b.action === 'recordInventoryDelivery') result = recordInventoryDelivery(b.storeId, _deliveryPeriod_(b.storeId, b.periodLabel, b.counting), b.product, b.qty);
     else if (b.action === 'recordInventoryTransfer') result = recordInventoryTransfer(b.managerId, b.fromStore, b.toStore, b.product, b.qty, b.note);
@@ -4860,7 +4861,13 @@ function _recordInventoryCounted_(sheetId, storeId, periodLabel, at) {
 // 消費期限(2026-12-31)。メインのシートの「消費期限」タブに店舗×商品で1行。年で切り替わる棚卸ファイルには置かない
 const SHEET_EXPIRY = '消費期限';
 const EXPIRY_HEADERS = ['店舗ID', '店舗名', '商品名', '期限と個数', 'データ', '対象月', '更新日時'];
-function saveInventoryExpiry_(storeId, periodLabel, expiry, now) {
+// シート保存より前に端末へ入れた分の受け取り。シートに既にある品は書かない
+function saveInventoryExpiryFromDevice(storeId, periodLabel, expiry) {
+  if (!storeId || !/^\d{4}-\d{2}$/.test(String(periodLabel)) || !Array.isArray(expiry)) return { error: 'パラメータが不正です' };
+  const now = new Date().toISOString();
+  return { ok: true, updatedAt: now, saved: saveInventoryExpiry_(storeId, periodLabel, expiry.slice(0, 200), now, true) };
+}
+function saveInventoryExpiry_(storeId, periodLabel, expiry, now, onlyNew) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -4877,8 +4884,11 @@ function saveInventoryExpiry_(storeId, periodLabel, expiry, now) {
     keys.forEach((k, i) => { rowOf[k[0] + '\t' + k[2]] = i + 2; });
     const storeName = _storeNames_()[storeId] || storeId;
     let next = last + 1;
+    const saved = [];
     expiry.forEach(e => {
       if (!e || !e.product) return;
+      if (onlyNew && rowOf[storeId + '\t' + e.product]) return;
+      saved.push(e.product);
       const items = (e.items || []).map(it => ({ d: String(it.d || ''), q: it.q === undefined || it.q === null ? '' : String(it.q) }));
       const text = items.map(it => (it.d ? it.d.replace(/-/g, '/') : '日付なし') + (it.q !== '' ? ' ' + it.q + '個' : '')).join('、');
       const row = rowOf[storeId + '\t' + e.product] || (rowOf[storeId + '\t' + e.product] = next++);
@@ -4886,6 +4896,7 @@ function saveInventoryExpiry_(storeId, periodLabel, expiry, now) {
       range.setNumberFormat('@');
       range.setValues([[storeId, storeName, e.product, text, JSON.stringify({ items: items, end: e.end === undefined ? '' : e.end }), periodLabel, now]]);
     });
+    return saved;
   } finally {
     lock.releaseLock();
   }

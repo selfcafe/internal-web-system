@@ -2444,6 +2444,39 @@ function _markInventoryExpirySynced(storeId, names, updatedAt) {
   names.forEach(n => { all[storeId][n] = updatedAt; });
   localStorage.setItem(INVENTORY_EXPIRY_SYNC_KEY, JSON.stringify(all));
 }
+// シート保存より前に端末へ入れた期限を、ポータルを開いた時に一度だけ本部へ送る(2026-12-31)。
+// 当月か前月の棚卸を入力した端末だけ(古い端末の内容を拾わないため)。シートに既にある品はGAS側で書かない
+const INVENTORY_EXPIRY_SENT_KEY = 'inventory_expiry_device_sent'; // 店舗ID→true
+async function uploadDeviceInventoryExpiry(storeId) {
+  try {
+    const sent = JSON.parse(localStorage.getItem(INVENTORY_EXPIRY_SENT_KEY) || '{}');
+    if (!storeId || sent[storeId]) return;
+    const label = getInventoryPeriod().label;
+    const periodLabel = [label, _prevPeriodLabel(label)].find(l => Object.values(getInventoryPeriodData(storeId, l).endStock).some(v => v !== ''));
+    if (!periodLabel) return;
+    const rec = getInventoryPeriodData(storeId, periodLabel);
+    const data = getInventoryData(storeId);
+    const names = [...new Set([...Object.keys(data), ...Object.keys(rec.expQty)])];
+    const expiry = names.map(name => {
+      const d = data[name] || {}, q = rec.expQty[name] || {};
+      const nums = [...Object.keys(d), ...Object.keys(q)].map(k => Number((/^(?:exp|qty)(\d+)$/.exec(k) || [])[1] || 0));
+      const items = [];
+      for (let n = 1; n <= Math.max(0, ...nums); n++) {
+        const date = d['exp' + n] || '', qty = q['qty' + n];
+        if (date || (qty !== undefined && qty !== '')) items.push({ d: date, q: qty === undefined ? '' : qty });
+      }
+      const end = rec.endStock[name];
+      return { product: name, items, end: end === undefined ? '' : end };
+    }).filter(e => e.items.length);
+    if (expiry.length) {
+      const res = await gasPost('saveInventoryExpiryFromDevice', { storeId, periodLabel, expiry });
+      if (!res || !res.ok) return; // 次に開いた時にもう一度送る
+      _markInventoryExpirySynced(storeId, res.saved || [], res.updatedAt);
+    }
+    sent[storeId] = true;
+    localStorage.setItem(INVENTORY_EXPIRY_SENT_KEY, JSON.stringify(sent));
+  } catch (e) { console.error('uploadDeviceInventoryExpiry:', e); }
+}
 // シートの内容がこの端末で最後に取り込んだ時より新しければ、端末の入力欄へ反映する
 function _applyInventoryExpiry(storeId, periodLabel, expiry) {
   const synced = (JSON.parse(localStorage.getItem(INVENTORY_EXPIRY_SYNC_KEY) || '{}'))[storeId] || {};
@@ -8357,7 +8390,7 @@ async function showPage(p) {
   }
   document.getElementById('page-store').classList.toggle('active', p==='store');
   document.getElementById('page-admin').classList.toggle('active', p==='admin');
-  if (p==='store') { renderStore(); if (!isPatrolMode()) { maybeShowAttendanceReminder(); askOverdueDeliveries(false).then(() => askIncomingTransfers()); } }
+  if (p==='store') { renderStore(); if (!isPatrolMode()) { if (!window.__ONB && sessionStorage.getItem('site_authed') === '1') uploadDeviceInventoryExpiry(storeTab); maybeShowAttendanceReminder(); askOverdueDeliveries(false).then(() => askIncomingTransfers()); } }
   if (p==='admin') { renderAdmin(); refreshBugReportBadge(); }
   updateBadges();
 }
