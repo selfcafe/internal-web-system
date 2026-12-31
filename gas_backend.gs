@@ -8865,10 +8865,14 @@ function _ensureAmazonListTrigger_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   try {
+    // 前の年のファイルにも残す(2026-12-31)。年が替わったあとに12月分のリストへチェックしても発注タブへ入るように。古くなったのは直近1年分より前だけ消す
+    const lastYear = String(new Date().getFullYear() - 1);
+    const ids = [INVENTORY_SHEET_ID, INVENTORY_SHEET_ID_ARCHIVE[lastYear]].filter(Boolean);
     const mine = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'onAmazonListEdit');
-    if (!mine.some(t => t.getTriggerSourceId() === INVENTORY_SHEET_ID)) {
-      mine.forEach(t => ScriptApp.deleteTrigger(t));
-      ScriptApp.newTrigger('onAmazonListEdit').forSpreadsheet(INVENTORY_SHEET_ID).onEdit().create();
+    const missing = ids.filter(id => !mine.some(t => t.getTriggerSourceId() === id));
+    if (missing.length) {
+      mine.filter(t => ids.indexOf(t.getTriggerSourceId()) < 0).forEach(t => ScriptApp.deleteTrigger(t));
+      missing.forEach(id => ScriptApp.newTrigger('onAmazonListEdit').forSpreadsheet(id).onEdit().create());
       // 付けたことがシートで分かるように、登録日の見出しを入れる
       SpreadsheetApp.openById(INVENTORY_SHEET_ID).getSheets().filter(s => /^Amazon発注 /.test(s.getName()))
         .forEach(s => s.getRange(2, 8).setValue(AMAZON_LIST_REG_HEAD));
