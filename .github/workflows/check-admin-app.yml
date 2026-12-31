@@ -26,3 +26,14 @@ jobs:
           gh secret delete APP_CHECK_DUMMY --repo "$REPO"
           gh run list --repo "$REPO" --workflow deploy-gas.yml --limit 1
           echo "- GitHub AppでのVariable/Secretの書き込み: OK" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: ワークフローの起動と完了待ちができるか(本番は変えない確認用ワークフローで試す)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run check-secrets-admin-token.yml --repo "$REPO" --ref main
+          sleep 8
+          RUN_ID=$(gh run list --repo "$REPO" --workflow check-secrets-admin-token.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run watch "$RUN_ID" --repo "$REPO" --exit-status
+          echo "- GitHub Appでの起動と完了待ち: OK" | tee -a "$GITHUB_STEP_SUMMARY"
