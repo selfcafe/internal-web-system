@@ -29,6 +29,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # 個人のトークンではなく、組織のGitHub App(selfcafe-rollover)の短時間トークンを使う。
+      # 最初に取得することで、鍵に問題があれば何も変更せずに止まる。
+      - name: GitHub Appのトークンを取得
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+
       - name: Resolve target/old year
         id: yr
         run: |
@@ -63,7 +72,7 @@ jobs:
       - name: INVENTORY_SHEET_ID_ARCHIVE_JSONへ旧年を追記
         if: inputs.dry_run == 'false'
         env:
-          GH_TOKEN: ${{ secrets.SECRETS_ADMIN_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           OLD_ID: ${{ secrets.INVENTORY_SHEET_ID }}
           OLD_YEAR: ${{ steps.yr.outputs.oldyear }}
           CURRENT_ARCHIVE_JSON: ${{ vars.INVENTORY_SHEET_ID_ARCHIVE_JSON }}
@@ -80,14 +89,14 @@ jobs:
       - name: INVENTORY_SHEET_IDを新ファイルへ切り替え
         if: inputs.dry_run == 'false'
         env:
-          GH_TOKEN: ${{ secrets.SECRETS_ADMIN_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           gh secret set INVENTORY_SHEET_ID --repo "${{ github.repository }}" --body "${{ steps.create.outputs.new_id }}"
 
       - name: 本番再デプロイを起動して完了を待つ
         if: inputs.dry_run == 'false'
         env:
-          GH_TOKEN: ${{ secrets.SECRETS_ADMIN_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -eu
           gh workflow run deploy-gas.yml --repo "${{ github.repository }}" --ref main
