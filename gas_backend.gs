@@ -8878,6 +8878,11 @@ function _ensureAmazonListTrigger_() {
   finally { lock.releaseLock(); }
 }
 
+// 1回だけ使う(2026-12-31)。渋谷神南の12月棚卸は記録を直接書き込んだため、月初発注の処理をエディタから一度実行する。実行後に消してよい
+function runShibuyaReorder202612() {
+  console.log(JSON.stringify(processMonthlyReorder('shibuya', '2026-12')));
+}
+
 // 棚卸完了(index.htmlの_submitInventoryInner)からbuildStoreInventorySheetと同じタイミングで呼ばれる(2026-08-23〜)。
 // 基準値(reorder_targets)が無い店舗、送付先(支店・APEX_REORDER_RECIPIENTS)が無い店舗では何もしない。
 // トーヨー(JCC)の店舗は buildToyoReorder（Bカート用の発注メモ下書き、2026-10-10〜）
