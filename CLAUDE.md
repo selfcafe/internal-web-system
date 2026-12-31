@@ -120,6 +120,8 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
 
 **`SECRETS_ADMIN_TOKEN`について**: 上記2・3はGitHub Secrets/Variablesの書き換えを伴うが、既定の`GITHUB_TOKEN`にはこの権限が無いため、`gh` CLI操作用のPAT(`repo`+`workflow`スコープ、`Created-by-Luna`アカウントのもの)を新規Secretとして保存し使っている。**これは`CLASP_CREDENTIALS`より強い権限(リポジトリ全体のSecrets/Variables操作権)を持つため、取り扱いに注意すること。**
 
+**鍵の実体と確認方法(2026-12-31)**: 登録日時は2026-09-12 18:36:51(JST)。上の「PAT」の実体は`gh` CLIログインのOAuthトークンで、固定の有効期限は無く、「Personal access tokens」の一覧には出ない(Settings → Applications → Authorized OAuth Apps の「GitHub CLI」。ここでRevokeすると使えなくなる)。今も使えるかは、どのPCからでもブラウザで Actions →「check secrets admin token」→ Run workflow で確認できる(本番のSecret/Variableは変更しない)。
+
 **動作確認(2026-09-12)**: 各要素を個別に実機検証済み——
 - `provisionNewInventorySheet`を実際に本番へ2回叩き、スプレッドシートの新規作成・既存流用(重複防止)の両方を確認
 - `rollover-inventory-year.yml`を`dry_run=true`で実行し、新規作成だけが行われ以降のステップが正しくスキップされることを確認
