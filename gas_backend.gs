@@ -8923,6 +8923,11 @@ function _ensureAmazonListTrigger_() {
   finally { lock.releaseLock(); }
 }
 
+// 1回だけ使う(2027-01-01)。閉店した店を支店から外して名古屋北の棚卸がそろったため、支店の月初発注をエディタから一度実行する
+function runNagoyaKitaReorder202612() {
+  console.log(JSON.stringify(buildBranchReorder('tokai_名古屋北', '2026-12', false)));
+}
+
 // 1回だけ使う(2026-12-31)。渋谷神南の12月棚卸は記録を直接書き込んだため、月初発注の処理をエディタから一度実行する。実行後に消してよい
 function runShibuyaReorder202612() {
   console.log(JSON.stringify(processMonthlyReorder('shibuya', '2026-12')));
