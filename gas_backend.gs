@@ -8820,8 +8820,10 @@ function buildAmazonList(periodLabel) {
   const title = `Amazon発注 ${_periodLabelJa_(periodLabel)}分`;
   let sh = ss.getSheetByName(title);
   const done = {}, registered = {};
+  const extras = [];   // 手で足した2件目以降の行(I列に 2, 3…)。作り直しても残す
   if (sh && sh.getLastRow() > 2) {
-    sh.getRange(3, 1, sh.getLastRow() - 2, 8).getDisplayValues().forEach(v => {
+    sh.getRange(3, 1, sh.getLastRow() - 2, 9).getDisplayValues().forEach(v => {
+      if (v[8]) { extras.push(v); return; }
       if (v[5] === 'TRUE') done[v[0] + '|' + v[1]] = true;
       if (v[7]) registered[v[0] + '|' + v[1]] = v[7];
     });
@@ -8831,10 +8833,13 @@ function buildAmazonList(periodLabel) {
   sh.getRange(1, 1).setValue(`${title}（棚卸が出るたびに自動で作り直します。注文したら「注文済み」にチェック→発注タブに「発注済み」で入ります）`).setFontWeight('bold');
   const head = ['店舗', '商品', '発注数(個)', 'Amazonで注文する数', '商品ページ', '注文済み', '差し引いた届いていない発注(個)', AMAZON_LIST_REG_HEAD];
   sh.getRange(2, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#d9ead3');
-  if (items.length) {
-    const rows = items.map(it => [it.store, it.product, it.qty, it.packs,
-      it.url ? `=HYPERLINK("${_amazonUrl_(it.url)}","Amazonで開く")` : '（URL未登録）', !!done[it.store + '|' + it.product], it.onOrder || '', registered[it.store + '|' + it.product] || '']);
-    sh.getRange(3, 1, rows.length, head.length).setValues(rows);
+  if (items.length || extras.length) {
+    const link = url => url ? `=HYPERLINK("${_amazonUrl_(url)}","Amazonで開く")` : '（URL未登録）';
+    const rows = items.map(it => [it.store, it.product, it.qty, it.packs, link(it.url),
+      !!done[it.store + '|' + it.product], it.onOrder || '', registered[it.store + '|' + it.product] || '', ''])
+      .concat(extras.map(v => [v[0], v[1], Number(v[2]), Number(v[3]), link(urls[v[1]] || ''), v[5] === 'TRUE', '', v[7], v[8]]));
+    sh.getRange(2, head.length + 1).setValue('追加分').setFontWeight('bold').setBackground('#d9ead3');
+    sh.getRange(3, 1, rows.length, head.length + 1).setValues(rows);
     sh.getRange(3, 6, rows.length, 1).insertCheckboxes();
     rows.forEach((row, k) => { if (row[5]) sh.getRange(3 + k, 6).check(); });
   } else {
@@ -8858,7 +8863,7 @@ function syncAmazonListChecks_(sh) {
   lock.waitLock(30000);
   try {
     sh.getRange(2, 8).setValue(AMAZON_LIST_REG_HEAD);
-    const values = sh.getRange(3, 1, sh.getLastRow() - 2, 8).getDisplayValues();
+    const values = sh.getRange(3, 1, sh.getLastRow() - 2, 9).getDisplayValues();
     const names = _storeNames_();
     const idOf = {};
     Object.keys(names).forEach(id => { idOf[names[id]] = id; });
@@ -8870,7 +8875,8 @@ function syncAmazonListChecks_(sh) {
       const sid = idOf[v[0]], product = v[1], checked = v[5] === 'TRUE', done = v[7];
       if (!sid || !product || checked === !!done) return;
       const p = all.find(x => x && x.name === product) || {};
-      const id = 'amz_' + period + '_' + sid + '_' + (p.code || product);
+      // 同じ店×品の2件目以降(I列に 2, 3…)は別の発注として記録する(id が同じだと1件目を上書きする)
+      const id = 'amz_' + period + '_' + sid + '_' + (p.code || product) + (v[8] ? '_' + v[8] : '');
       if (!checked) { removeIds.push(id); removeRows.push(i + 3); return; }
       const info = meta[product] || {};
       (add[sid] = add[sid] || []).push({ id, product, label: p.label || product, qty: Number(v[2]), unit: p.unit || '', unitPrice: info.price || 0,
