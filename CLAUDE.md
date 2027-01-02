@@ -280,7 +280,7 @@ gh workflow run rollover-inventory-year.yml --repo selfcafe/internal-web-system 
   - `buildSalesCategoryCostRatio`/`buildStockCheckMonthly`は、指定期間のブロックが店舗タブに無ければ何も書かない。
   - 原価率(ステラ実売上ベース)は、毎月1日8:00の`runMonthlyStockCheckBackstop`が前月分を書く。
 - **店舗タブの元データ由来の列は警告付き保護**(2026-10-05〜、`_protectStoreInventorySourceCols_`): 期首在庫・期末在庫・当月納品・処分数量・デイリーカウント・基準値の6列。店舗タブで直しても作り直すと元に戻るため、修正先を見出しのメモに書いてある。`buildStoreInventorySheet`のたびに付け直す。列を増減したら`STORE_INV_SOURCE_COL_NOTES`も直す。
-- **Amazon発注リストの「まとめてカートに入れる」**(2027-01-02〜): 店の最初の行のJ列に、未注文の品を数量つきでまとめてカートに入れるリンク(`_amazonCartUrl_`)。公式の案内が無い方式なので、空のカートになったらAmazon側の変更を疑う。`AssociateTag` を外すと動かない。リンクはリストを作り直した時点の内容。
+- **Amazon発注リストの「まとめてカートに入れる」**(2027-01-02〜): 店の最初の行のJ列に、未注文の品を数量つきでまとめてカートに入れるリンク(`_amazonCartUrl_`)。公式の案内が無い方式なので、空のカートになったらAmazon側の変更を疑う。`AssociateTag` を外すと動かない。リンクはリストを作り直した時点の内容。品切れがあった場合は、ユーザーから店舗名・無かった品・代わりの商品URL(`/dp/`入り)をもらう。今回だけならカートリンクを代わりの品だけで作って渡し(品切れの品はカートから手で削除、リンクは追加のみ)、今後もなら商品設定の `amazon_url` を差し替える(扱う全店に効く。入数が違わないか確認)。Claudeは amazon.co.jp を開けないのでカートは直接直せない。
 - **Amazon発注リストの「注文済み」**(2026-12-31〜): チェックした日を発注日にして発注タブへ「発注済み」で登録し、外すと納品前の行を消す(`syncAmazonListChecks_`、編集トリガー`onAmazonListEdit`)。
 - **分けて届く納品**(2026-12-31〜): 「数が違う」で「残りは後で届く」を選ぶと、届いた分を納品済みにして残りを新しいidの発注行(group_id=rest_…)で残す。未納品の毎朝の通知は発注グループへ送る。
 - **「発注ルール」タブ**: コードからは上書きしない(手で書き足す前提)。列の並びを変えたら`ensureReorderRulesSheet_`の初期文言も直し、`?action=rebuildReorderRulesSheet`で作り直す(既存タブは「発注ルール_旧_yyyyMMdd」に改名して残る。2026-10-05に一度実行済み)。
