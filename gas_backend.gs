@@ -8842,12 +8842,41 @@ function buildAmazonList(periodLabel) {
     sh.getRange(3, 1, rows.length, head.length + 1).setValues(rows);
     sh.getRange(3, 6, rows.length, 1).insertCheckboxes();
     rows.forEach((row, k) => { if (row[5]) sh.getRange(3 + k, 6).check(); });
+    // 店ごとの「まとめてカートに入れる」リンクを、その店の最初の行(J列)に入れる(2027-01-02)
+    const urlOf = name => _amazonUrl_(urls[name] || '');
+    const byStore = {};
+    rows.forEach((row, k) => { (byStore[row[0]] = byStore[row[0]] || []).push({ k, product: row[1], packs: row[3], done: row[5] }); });
+    sh.getRange(2, head.length + 2).setValue('まとめてカートに入れる(店ごと)').setFontWeight('bold').setBackground('#d9ead3');
+    Object.keys(byStore).forEach(store => {
+      const list = byStore[store];
+      const cart = _amazonCartUrl_(list.filter(x => !x.done).map(x => ({ url: urlOf(x.product), packs: x.packs })));
+      if (!cart.url) return;
+      const label = 'カートに入れる(' + cart.count + '品)' + (cart.missing ? ' ※' + cart.missing + '品はリンク対象外' : '');
+      sh.getRange(3 + list[0].k, head.length + 2).setFormula('=HYPERLINK("' + cart.url + '","' + label + '")');
+    });
   } else {
     sh.getRange(3, 1).setValue('Amazonで注文する品はありません（基準値のある水・お菓子で、発注数が0より大きいものが無い）');
   }
   sh.setFrozenRows(2);
-  sh.autoResizeColumns(1, head.length);
+  sh.autoResizeColumns(1, head.length + 2);
   return { ok: true, sheet: title, items: items.length, stores: Object.keys(items.reduce((m, it) => (m[it.sid] = 1, m), {})).length };
+}
+
+// 複数の商品を数量つきで一度にカートに入れる Amazon のURL。Amazonの公式な案内は無い方式で、AssociateTag が無いと
+// 空のカートになった(2027-01-02 大塚で確認。値は何でもよい)。商品番号(ASIN)が分からない品は missing に数える
+function _amazonCartUrl_(items) {
+  const qty = {};
+  let missing = 0;
+  items.forEach(it => {
+    const m = String(it.url || '').match(/\/dp\/([A-Z0-9]{10})/);
+    const n = Number(it.packs);
+    if (m && n > 0) qty[m[1]] = (qty[m[1]] || 0) + n;
+    else missing++;
+  });
+  const asins = Object.keys(qty);
+  const url = asins.length ? 'https://www.amazon.co.jp/gp/aws/cart/add.html?AssociateTag=test-22&' +
+    asins.map((a, i) => 'ASIN.' + (i + 1) + '=' + a + '&Quantity.' + (i + 1) + '=' + qty[a]).join('&') : '';
+  return { url, count: asins.length, missing };
 }
 
 // ===== Amazon の買い物リストの「注文済み」→ 発注タブ(2026-12-31) =====
