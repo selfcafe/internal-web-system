@@ -7524,7 +7524,7 @@ function dispatchBugTriage_(no) {
 // 同じ文面は10分に1回だけ送る(2026-10-18 17:14、同時呼び出し上限で同じエラーが1秒に10件出て、10件とも送ろうとした)。
 // 読み込み(doGet)の一時的な接続エラーは、読み直せば直るので1回では知らせない(2026-12-29 ユーザー指示)。
 // 1時間に3回以上続いたら知らせる。書き込み(doPost)は反映されていないかもしれないので、今まで通りすぐ知らせる。
-const TRANSIENT_ERROR_RE = /サービスに接続できなくなりました|サーバー ?エラーが発生しました|Service Spreadsheets (failed|timed out)|a server error occurred|Service unavailable|Address unavailable/i;
+const TRANSIENT_ERROR_RE = /サービスに接続できなくなりました|サーバー ?エラーが発生しました|Service Spreadsheets (failed|timed out)|a server error occurred|Service unavailable|Address unavailable|サービスがタイムアウトしました/i;
 function _isPassingError_(message, cache) {
   if (!/^【システムエラー】doGet /.test(message) || !TRANSIENT_ERROR_RE.test(message)) return false;
   const now = Date.now();
